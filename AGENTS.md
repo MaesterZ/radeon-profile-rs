@@ -15,9 +15,9 @@ may not exist yet. Create crates as they are needed, following this layout.
 ```
 Cargo.toml          workspace
 crates/protocol     GUI <-> daemon messages and framing (shared by both sides)
-crates/core         card detection, sysfs/hwmon, DRM ioctls, settings
+crates/core         card detection, sysfs/hwmon reading and writing, fan curves
 crates/daemon       radeon-profile-daemon binary (runs as root)
-crates/gui          radeon-profile binary
+crates/gui          radeon-profile binary (command-line front-end until the UI exists)
 dist/               systemd unit, .desktop file, icons
 ```
 
@@ -72,8 +72,9 @@ The daemon runs as root and its socket is open to local users. Treat every messa
 
 ### Core
 
-* Reading must work as a normal user, without the daemon. Prefer the render node
-  (`/dev/dri/renderD*`) for ioctls.
+* Reading must work as a normal user, without the daemon.
+* Only the `amdgpu` driver is supported. Read everything from sysfs and hwmon: no DRM ioctls,
+  no debugfs. Add an ioctl only for a value sysfs does not provide.
 * Read `/sys` and `/proc` directly instead of running external commands.
 * Every feature is optional: a missing sysfs file disables that feature, it is not an error.
 * Make the sysfs root configurable so tests can run against a fake directory tree, without a
@@ -81,8 +82,7 @@ The daemon runs as root and its socket is open to local users. Treat every messa
 
 ### Code style
 
-* Stable Rust, edition 2024, no `unsafe` outside the ioctl module. Document each `unsafe`
-  block with a `// SAFETY:` comment.
+* Stable Rust, edition 2024, no `unsafe` (the workspace forbids it).
 * Errors: `thiserror` in libraries, `anyhow` in binaries. No `unwrap()` on I/O or parsed input.
 * Logging with `log` (or `tracing`), not `println!`.
 
