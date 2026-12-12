@@ -1,0 +1,268 @@
+use crate::card::Card;
+use crate::control::FanMode;
+use crate::power::{DpmLevel, PowerLevel, PowerProfile, parse_dpm_levels, parse_power_profiles};
+use crate::sysfs::{read_parsed, read_string};
+
+/// The highest `temp<N>_input` index that is looked at.
+const MAX_TEMP_SENSORS: u32 = 8;
+
+/// A snapshot of the values that change while the GPU runs. `None` means not available.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Readings {
+    pub gpu_clock_mhz: Option<u32>,
+    pub mem_clock_mhz: Option<u32>,
+    pub gpu_voltage_mv: Option<u32>,
+    pub temp_edge_c: Option<f32>,
+    pub temp_junction_c: Option<f32>,
+    pub temp_mem_c: Option<f32>,
+    pub fan_rpm: Option<u32>,
+    pub fan_percent: Option<f32>,
+    pub fan_mode: Option<FanMode>,
+    pub gpu_busy_percent: Option<u32>,
+    pub vram_used_mib: Option<u64>,
+    pub vram_total_mib: Option<u64>,
+    pub power_w: Option<f32>,
+    pub power_cap_w: Option<f32>,
+    pub power_level: Option<PowerLevel>,
+}
+
+/// Values that do not change while the GPU runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Limits {
+    pub pwm_max: Option<u32>,
+    pub temp_crit_c: Option<f32>,
+    pub power_cap_min_w: Option<f32>,
+    pub power_cap_max_w: Option<f32>,
+    pub power_cap_default_w: Option<f32>,
+}
+
+const MIB: u64 = 1024 * 1024;
+
+fn microwatts_to_watts(value: u64) -> f32 {
+    value as f32 / 1_000_000.0
+}
+
+fn millidegrees_to_celsius(value: i64) -> f32 {
+    value as f32 / 1000.0
+}
+
+impl Card {
+    fn hwmon<T: std::str::FromStr>(&self, file: &str) -> Option<T> {
+        read_parsed(&self.hwmon_file(file)?)
+    }
+
+    fn device<T: std::str::FromStr>(&self, file: &str) -> Option<T> {
+        read_parsed(&self.device_file(file))
+    }
+
+    /// Reads all the current values.
+    pub fn read(&self) -> Readings {
+        let mut readings = Readings {
+            gpu_clock_mhz: self
+                .hwmon::<u64>("freq1_input")
+                .map(|hz| (hz / 1_000_000) as u32)
+                .or_else(|| active_mhz(&self.dpm_sclk())),
+            mem_clock_mhz: self
+                .hwmon::<u64>("freq2_input")
+                .map(|hz| (hz / 1_000_000) as u32)
+                .or_else(|| active_mhz(&self.dpm_mclk())),
+            gpu_voltage_mv: self.hwmon("in0_input"),
+            fan_rpm: self.hwmon("fan1_input"),
+            fan_percent: self.fan_percent(),
+            fan_mode: self.fan_mode(),
+            gpu_busy_percent: self.device("gpu_busy_percent"),
+            vram_used_mib: self.device::<u64>("mem_info_vram_used").map(|b| b / MIB),
+            vram_total_mib: self.device::<u64>("mem_info_vram_total").map(|b| b / MIB),
+            // Newer kernels replace power1_average by power1_input on some GPUs.
+            power_w: self
+                .hwmon("power1_average")
+                .or_else(|| self.hwmon("power1_input"))
+                .map(microwatts_to_watts),
+            power_cap_w: self.hwmon("power1_cap").map(microwatts_to_watts),
+            power_level: self.power_level(),
+            ..Readings::default()
+        };
+
+        for index in 1..=MAX_TEMP_SENSORS {
+            let Some(value) = self.hwmon::<i64>(&format!("temp{index}_input")) else {
+                continue;
+            };
+            let label = self
+                .hwmon_file(&format!("temp{index}_label"))
+                .and_then(|path| read_string(&path));
+            let slot = match (label.as_deref(), index) {
+                (Some("edge"), _) | (None, 1) => &mut readings.temp_edge_c,
+                (Some("junction"), _) => &mut readings.temp_junction_c,
+                (Some("mem"), _) => &mut readings.temp_mem_c,
+                _ => continue,
+            };
+            *slot = Some(millidegrees_to_celsius(value));
+        }
+
+        readings
+    }
+
+    pub fn limits(&self) -> Limits {
+        Limits {
+            pwm_max: self.pwm_max(),
+            temp_crit_c: self.hwmon("temp1_crit").map(millidegrees_to_celsius),
+            power_cap_min_w: self.hwmon("power1_cap_min").map(microwatts_to_watts),
+            power_cap_max_w: self.hwmon("power1_cap_max").map(microwatts_to_watts),
+            power_cap_default_w: self.hwmon("power1_cap_default").map(microwatts_to_watts),
+        }
+    }
+
+    pub fn power_level(&self) -> Option<PowerLevel> {
+        read_string(&self.device_file("power_dpm_force_performance_level"))?
+            .parse()
+            .ok()
+    }
+
+    /// Entries of `pp_power_profile_mode`; empty when not supported.
+    pub fn power_profiles(&self) -> Vec<PowerProfile> {
+        read_string(&self.device_file("pp_power_profile_mode"))
+            .map(|text| parse_power_profiles(&text))
+            .unwrap_or_default()
+    }
+
+    /// GPU clock levels (`pp_dpm_sclk`); empty when not supported.
+    pub fn dpm_sclk(&self) -> Vec<DpmLevel> {
+        self.dpm_levels("pp_dpm_sclk")
+    }
+
+    /// Memory clock levels (`pp_dpm_mclk`); empty when not supported.
+    pub fn dpm_mclk(&self) -> Vec<DpmLevel> {
+        self.dpm_levels("pp_dpm_mclk")
+    }
+
+    fn dpm_levels(&self, file: &str) -> Vec<DpmLevel> {
+        read_string(&self.device_file(file))
+            .map(|text| parse_dpm_levels(&text))
+            .unwrap_or_default()
+    }
+
+    pub fn fan_mode(&self) -> Option<FanMode> {
+        FanMode::from_pwm_enable(self.hwmon("pwm1_enable")?)
+    }
+
+    /// Fan speed as a percentage of `pwm1_max`.
+    pub fn fan_percent(&self) -> Option<f32> {
+        let pwm: u32 = self.hwmon("pwm1")?;
+        let max = self.pwm_max()?;
+        (max > 0).then(|| pwm as f32 * 100.0 / max as f32)
+    }
+
+    pub(crate) fn pwm_max(&self) -> Option<u32> {
+        self.hwmon("pwm1_max")
+    }
+
+    /// Converts a fan speed percentage to a `pwm1` value, rounded and clamped to `pwm1_max`.
+    pub fn pwm_for_percent(&self, percent: f32) -> Option<u32> {
+        let max = self.pwm_max()?;
+        let percent = percent.clamp(0.0, 100.0);
+        Some(((percent * max as f32 / 100.0).round() as u32).min(max))
+    }
+
+    pub fn has_fan_control(&self) -> bool {
+        self.hwmon_file("pwm1").is_some_and(|p| p.exists())
+            && self.hwmon_file("pwm1_enable").is_some_and(|p| p.exists())
+    }
+
+    pub fn has_power_cap(&self) -> bool {
+        self.hwmon_file("power1_cap").is_some_and(|p| p.exists())
+    }
+}
+
+fn active_mhz(levels: &[DpmLevel]) -> Option<u32> {
+    levels
+        .iter()
+        .find(|level| level.active)
+        .map(|level| level.mhz)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::FakeCard;
+    use crate::{Card, FanMode, PowerLevel};
+
+    fn open(fake: &FakeCard) -> Card {
+        Card::open(&fake.sysfs(), fake.name()).unwrap()
+    }
+
+    #[test]
+    fn reads_everything() {
+        let fake = FakeCard::new("card1");
+        let r = open(&fake).read();
+
+        assert_eq!(r.gpu_clock_mhz, Some(2815));
+        assert_eq!(r.mem_clock_mhz, Some(1124));
+        assert_eq!(r.gpu_voltage_mv, Some(1050));
+        assert_eq!(r.temp_edge_c, Some(45.0));
+        assert_eq!(r.temp_junction_c, Some(50.0));
+        assert_eq!(r.temp_mem_c, Some(48.0));
+        assert_eq!(r.fan_rpm, Some(1200));
+        assert_eq!(r.fan_percent.map(f32::round), Some(35.0));
+        assert_eq!(r.fan_mode, Some(FanMode::Auto));
+        assert_eq!(r.gpu_busy_percent, Some(12));
+        assert_eq!(r.vram_used_mib, Some(512));
+        assert_eq!(r.vram_total_mib, Some(4096));
+        assert_eq!(r.power_w, Some(20.0));
+        assert_eq!(r.power_cap_w, Some(90.0));
+        assert_eq!(r.power_level, Some(PowerLevel::Auto));
+    }
+
+    #[test]
+    fn missing_files_are_none() {
+        let fake = FakeCard::new("card1");
+        for file in [
+            "freq1_input",
+            "freq2_input",
+            "fan1_input",
+            "pwm1",
+            "power1_average",
+        ] {
+            fake.remove_hwmon(file);
+        }
+        fake.set_hwmon("power1_input", "15500000\n");
+        let card = open(&fake);
+        let r = card.read();
+
+        // Clocks fall back to the active DPM level.
+        assert_eq!(r.gpu_clock_mhz, Some(2815));
+        assert_eq!(r.mem_clock_mhz, Some(1124));
+        assert_eq!(r.fan_rpm, None);
+        assert_eq!(r.fan_percent, None);
+        assert_eq!(r.power_w, Some(15.5));
+        assert!(!card.has_fan_control());
+    }
+
+    #[test]
+    fn unlabelled_temp1_is_edge() {
+        let fake = FakeCard::new("card1");
+        fake.remove_hwmon("temp1_label");
+        assert_eq!(open(&fake).read().temp_edge_c, Some(45.0));
+    }
+
+    #[test]
+    fn limits_and_conversions() {
+        let fake = FakeCard::new("card1");
+        let card = open(&fake);
+        let limits = card.limits();
+        assert_eq!(limits.pwm_max, Some(255));
+        assert_eq!(limits.temp_crit_c, Some(100.0));
+        assert_eq!(limits.power_cap_min_w, Some(0.0));
+        assert_eq!(limits.power_cap_max_w, Some(107.0));
+        assert_eq!(limits.power_cap_default_w, Some(90.0));
+
+        assert_eq!(card.pwm_for_percent(0.0), Some(0));
+        assert_eq!(card.pwm_for_percent(50.0), Some(128));
+        assert_eq!(card.pwm_for_percent(100.0), Some(255));
+        assert_eq!(card.pwm_for_percent(150.0), Some(255));
+        assert_eq!(card.pwm_for_percent(-5.0), Some(0));
+        assert!(card.has_fan_control());
+        assert!(card.has_power_cap());
+        assert_eq!(card.dpm_sclk().len(), 2);
+        assert_eq!(card.dpm_mclk().len(), 3);
+        assert_eq!(card.power_profiles().len(), 7);
+    }
+}

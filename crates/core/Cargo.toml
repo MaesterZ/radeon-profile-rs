@@ -1,0 +1,21 @@
+[package]
+name = "radeon-profile-core"
+description = "Card detection, sysfs/hwmon reading and control of AMD GPUs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Fake sysfs tree (`radeon_profile_core::testing`) for the tests of other crates.
+test-support = ["dep:tempfile"]
+
+[dependencies]
+log.workspace = true
+thiserror.workspace = true
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

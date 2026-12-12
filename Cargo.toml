@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+
+[workspace.dependencies]
+radeon-profile-core = { path = "crates/core" }
+radeon-profile-protocol = { path = "crates/protocol" }
+anyhow = "1"
+env_logger = { version = "0.11", default-features = false }
+log = "0.4"
+tempfile = "3"
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"

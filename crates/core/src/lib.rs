@@ -1,0 +1,27 @@
+//! Detection, monitoring and control of AMD GPUs driven by the `amdgpu` kernel driver.
+//!
+//! Everything is read from sysfs (`/sys/class/drm/card*/device` and its hwmon directory), so
+//! monitoring works as a normal user. Writing (fan, power level, power profile, power cap)
+//! needs root, which is the job of `radeon-profile-daemon`.
+//!
+//! Every feature is optional: a missing sysfs file shows up as `None` or as an empty list,
+//! never as an error.
+//!
+//! The sysfs root is configurable ([`Sysfs::new`]) so tests can run against a fake tree.
+
+mod card;
+mod control;
+mod error;
+pub mod fan;
+mod power;
+mod readings;
+mod sysfs;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
+
+pub use card::{Card, detect_cards, is_valid_card_name};
+pub use control::{Attribute, FanMode};
+pub use error::{Error, Result};
+pub use power::{DpmLevel, PowerLevel, PowerProfile, parse_dpm_levels, parse_power_profiles};
+pub use readings::{Limits, Readings};
+pub use sysfs::Sysfs;
