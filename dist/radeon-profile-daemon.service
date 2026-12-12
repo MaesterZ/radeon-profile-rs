@@ -1,0 +1,32 @@
+[Unit]
+Description=AMD Radeon Profile daemon
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/radeon-profile-daemon
+Restart=on-failure
+RestartSec=5
+
+# Creates /run/radeon-profile for the socket (/run/radeon-profile/daemon.sock)
+RuntimeDirectory=radeon-profile
+RuntimeDirectoryMode=0755
+
+# Hardening. The daemon only writes sysfs attributes of the GPU and its own socket.
+# ProtectSystem=strict keeps /sys writable; ProtectKernelTunables would make it read-only
+# and break fan and power control, so it is not set.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelModules=true
+ProtectControlGroups=true
+NoNewPrivileges=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
