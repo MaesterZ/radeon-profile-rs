@@ -1,0 +1,13 @@
+[package]
+name = "radeon-profile-protocol"
+description = "Messages and framing between radeon-profile and radeon-profile-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+radeon-profile-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
