@@ -9,6 +9,8 @@ license.workspace = true
 radeon-profile-core = { workspace = true, features = ["settings"] }
 radeon-profile-protocol.workspace = true
 anyhow.workspace = true
+eframe.workspace = true
+egui_plot.workspace = true
 env_logger.workspace = true
 log.workspace = true
 

@@ -1,8 +1,9 @@
 //! `radeon-profile`: monitor and control AMD GPUs.
 //!
-//! The graphical interface comes later; for now this is a command-line front-end to test the
-//! core and the daemon on real hardware.
+//! Without a command, opens the window. The commands are a command-line front-end to the
+//! same features.
 
+mod app;
 mod format;
 
 use std::thread::sleep;
@@ -18,8 +19,10 @@ use radeon_profile_protocol::{Client, Error as ProtocolError, PING_INTERVAL, Req
 const USAGE: &str = "\
 Usage: radeon-profile [--card cardN] [COMMAND]
 
+Without a command, opens the window.
+
 Commands:
-  status                 Show the card, its settings and current values (default)
+  status                 Show the card, its settings and current values
   displays               Show the display connectors and the connected monitors
   record SECONDS         Read the card for SECONDS, then show min/avg/max of each value
   watch [SECONDS]        Print the current values every SECONDS
@@ -74,7 +77,8 @@ fn main() -> Result<()> {
     let settings = load_settings();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] | ["status"] => print!("{}", format::status(&card)),
+        [] => app::run(card, settings.update_interval_s)?,
+        ["status"] => print!("{}", format::status(&card)),
         ["displays"] => print!("{}", format::displays(&card, &card.connectors(&sysfs))),
         ["record", seconds] => record(
             &card,

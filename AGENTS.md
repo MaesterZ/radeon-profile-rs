@@ -17,7 +17,7 @@ Cargo.toml          workspace
 crates/protocol     GUI <-> daemon messages and framing (shared by both sides)
 crates/core         card detection, sysfs/hwmon reading and writing, fan curves
 crates/daemon       radeon-profile-daemon binary (runs as root)
-crates/gui          radeon-profile binary (command-line front-end until the UI exists)
+crates/gui          radeon-profile binary (egui window, plus a command-line front-end)
 dist/               systemd unit, .desktop file, icons
 ```
 

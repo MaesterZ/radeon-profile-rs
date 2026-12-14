@@ -11,6 +11,8 @@ license = "GPL-2.0-only"
 radeon-profile-core = { path = "crates/core" }
 radeon-profile-protocol = { path = "crates/protocol" }
 anyhow = "1"
+eframe = "0.38"
+egui_plot = "0.39"
 env_logger = { version = "0.11", default-features = false }
 log = "0.4"
 roxmltree = "0.21"
