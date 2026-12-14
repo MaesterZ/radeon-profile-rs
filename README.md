@@ -7,8 +7,9 @@ This is a Rust rewrite of [`radeon-profile`](https://github.com/MaesterZ/radeon-
 [`radeon-profile-daemon`](https://github.com/MaesterZ/radeon-profile-daemon), combined in one
 repository.
 
-> **Status: early development.** The daemon and a command-line front-end work; the graphical
-> interface does not exist yet. Until it does, use the C++ version for daily use.
+> **Status: early development.** The daemon and a command-line front-end work. The window
+> shows the card and graphs, but cannot change settings yet: use the command-line front-end
+> for that.
 
 # Goals
 
@@ -33,7 +34,7 @@ repository.
 * **Existing settings are kept.** The configuration files of the C++ version
   (`~/.config/radeon-profile/`) are read, so fan curves, plots and events carry over.
 
-# Architecture (planned)
+# Architecture
 
 A Cargo workspace:
 
@@ -42,7 +43,7 @@ A Cargo workspace:
 | `crates/protocol` | Messages between the GUI and the daemon, and their framing |
 | `crates/core` | Card detection, sysfs/hwmon reading and writing, fan curves |
 | `crates/daemon` | `radeon-profile-daemon`, the root systemd service |
-| `crates/gui` | `radeon-profile`, the desktop application (for now a command-line front-end) |
+| `crates/gui` | `radeon-profile`, the desktop application (egui) and its command-line front-end |
 
 The binaries keep their C++ names, so the systemd unit and desktop entry stay the same.
 
@@ -64,6 +65,7 @@ cargo build --release
 Monitoring, as a normal user:
 
 ```bash
+./target/release/radeon-profile            # opens the window
 ./target/release/radeon-profile status
 ./target/release/radeon-profile watch
 ./target/release/radeon-profile displays

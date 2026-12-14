@@ -1,5 +1,17 @@
 # [2026-12-14]
 
+## First window
+
+`radeon-profile` without a command now opens a window, built with egui: the card name and
+details (PCI slot, VRAM, PCIe link, VBIOS, power level) at the top, the current, minimum and
+maximum of every value on the left, and graphs of the temperatures, clocks, loads and power
+over the last 10 minutes, refreshed at the interval saved in the settings. The status that
+`radeon-profile` printed before is now `radeon-profile status`.
+
+egui was chosen over GTK4 and Qt because the graphs and the fan curve editor, the core of the
+application, are simple to draw with it, it builds with Cargo alone, and it runs on Wayland and
+X11. It does not follow the desktop theme. The daemon does not depend on it.
+
 ## Reading history
 
 The core crate keeps the readings of the last 10 minutes (the default time range of the C++
