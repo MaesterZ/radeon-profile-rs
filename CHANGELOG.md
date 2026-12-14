@@ -1,3 +1,77 @@
+# [2026-12-14]
+
+## Clear message when the daemon drops the client
+
+When the daemon closes the connection, for example after 20 seconds without a message, the
+client used to stop with a bare `Broken pipe` error. It now says that the daemon closed the
+connection and gave fan control back to the firmware. Tested on an RX 6500 XT with the Rust
+daemon installed: fixed speed, the saved fan curve, and the watchdog on a frozen client.
+
+## Connected displays and more card details
+
+`radeon-profile displays` lists the card's display connectors, whether a monitor is plugged in
+and enabled, its DPMS state and its resolutions. For each monitor, the EDID gives the
+manufacturer (named through `pnp.ids`, as in the C++ version), model, native mode and refresh
+rate, size and year. The C++ version asked the X server through Xrandr; reading sysfs works on
+Wayland and without a display server. Writeback connectors are left out, and an EDID with a
+bad header or checksum is ignored.
+
+`radeon-profile status` now also shows the PCIe link, the PCIe DPM levels, the VBIOS version,
+the VRAM size and vendor, and the fabric, SoC and display clock levels. The current readings
+add the memory controller load and the GTT (system memory used by the GPU). Cards with an
+internal PCIe switch, such as Navi 24, report the switch link (x16) in `current_link_width`;
+the PCIe levels show the real link to the motherboard (x4 on an RX 6500 XT).
+
+## Fan profiles and settings of the C++ version
+
+The command-line front-end now reads the configuration of the C++ version from
+`~/.config/radeon-profile/` (or `$XDG_CONFIG_HOME`), and from the legacy
+`~/.radeon-profile-settings` and `~/.radeon-profile-auxstuff` files when the new ones do not
+exist, as the C++ code does. Saved fan curves carry over: `radeon-profile fan profiles` lists
+them, and `radeon-profile fan curve [PROFILE]` follows the selected profile (or the one named)
+with the saved hysteresis. `watch` uses the saved refresh interval. The files are only read,
+never written.
+
+The hysteresis is no longer a command-line argument: it comes from the settings, and is 0 °C
+when none is saved, the default of the C++ version (the previous default here was 2 °C).
+
+Invalid fan steps (not a number, above 100 °C or 100 %) are skipped with a warning; the C++
+version read a step that was not a number as 0. A malformed file falls back to the defaults
+instead of stopping the program. Reading the XML file adds `roxmltree`, a small parser without
+dependencies, behind the `settings` feature of the core crate so the daemon does not use it.
+
+# [2026-12-12]
+
+## First working core, daemon and command-line front-end
+
+The workspace now has its four crates. The GUI does not exist yet: `radeon-profile` is a
+command-line front-end (`status`, `watch`, `fan`, `power-level`, `power-profile`, `power-cap`)
+used to test the rest on real hardware.
+
+The design is much simpler than the C++ version. Only the `amdgpu` driver is supported, and
+every value is read from sysfs and hwmon (clocks, voltage, temperatures, fan, load, VRAM, power,
+power level, power profiles, DPM tables). The DRM ioctls, the debugfs `amdgpu_pm_info` file, the
+shared memory between the GUI and the daemon, the copy of that file in `/tmp`, and the calls to
+`lspci`, `modinfo` and `sensors` are gone. The card name comes from the PCI ID database
+(`pci.ids`). The code has no `unsafe` block.
+
+The daemon no longer accepts file paths. The client names a card (`card1`) and a setting, and
+the daemon writes only `pwm1`, `pwm1_enable`, `power_dpm_force_performance_level`,
+`pp_power_profile_mode` or `power1_cap` in that card's own directories, after resolving the real
+path and checking the value (PWM up to `pwm1_max`, power cap within `power1_cap_min..max`, an
+existing non-`CUSTOM` power profile, a known power level). The C++ daemon checked only a path
+prefix, which accepted `..`.
+
+The protocol is length-prefixed text with a version check, so a mismatched GUI and daemon fail
+with a clear message. The socket moved to `/run/radeon-profile/daemon.sock`. The watchdog is
+kept: when a client disconnects or sends nothing for 20 seconds, the fans it switched to manual
+go back to automatic control. Fan curves keep the default curve and the hysteresis of the C++
+version; the first reading now applies the curve at once, where the C++ version waited for the
+temperature to change.
+
+The systemd unit is in `dist/`. It drops `ProtectKernelTunables`, which made `/sys` read-only and
+would block fan and power control, and adds `PrivateTmp` since `/tmp` is no longer shared.
+
 # [2026-12-08]
 
 ## Start of the Rust rewrite

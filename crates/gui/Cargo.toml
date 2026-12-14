@@ -1,0 +1,19 @@
+[package]
+name = "radeon-profile"
+description = "Monitor and control AMD Radeon GPUs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+radeon-profile-core = { workspace = true, features = ["settings"] }
+radeon-profile-protocol.workspace = true
+anyhow.workspace = true
+env_logger.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+radeon-profile-core = { workspace = true, features = ["settings", "test-support"] }
+
+[lints]
+workspace = true
