@@ -64,6 +64,21 @@ impl FakeCard {
                 "DRIVER=amdgpu\nPCI_ID=1002:743F\nPCI_SLOT_NAME=0000:03:00.0\n",
             ),
             ("gpu_busy_percent", "12\n"),
+            ("mem_busy_percent", "3\n"),
+            ("mem_info_gtt_used", "75243520\n"),
+            ("mem_info_gtt_total", "16243503104\n"),
+            ("mem_info_vram_vendor", "samsung\n"),
+            ("vbios_version", "113-V508MECH-2OC\n"),
+            ("current_link_speed", "16.0 GT/s PCIe\n"),
+            ("current_link_width", "16\n"),
+            ("max_link_speed", "16.0 GT/s PCIe\n"),
+            ("max_link_width", "16\n"),
+            ("pp_dpm_fclk", "0: 500Mhz \n1: 1459Mhz *\n2: 1801Mhz \n"),
+            ("pp_dpm_socclk", "0: 480Mhz \n1: 960Mhz *\n2: 1200Mhz \n"),
+            (
+                "pp_dpm_pcie",
+                "0: 2.5GT/s, x1 81Mhz \n1: 16.0GT/s, x4 619Mhz *\n",
+            ),
             ("mem_info_vram_used", "536870912\n"),
             ("mem_info_vram_total", "4294967296\n"),
             ("power_dpm_force_performance_level", "auto\n"),
@@ -150,6 +165,10 @@ impl FakeCard {
         fs::read_to_string(self.hwmon_dir().join(file)).unwrap()
     }
 
+    pub fn remove_device(&self, file: &str) {
+        fs::remove_file(self.device_dir().join(file)).unwrap();
+    }
+
     pub fn remove_hwmon(&self, file: &str) {
         fs::remove_file(self.hwmon_dir().join(file)).unwrap();
     }
@@ -163,8 +182,65 @@ impl FakeCard {
         std::os::unix::fs::symlink(&device, self.drm_dir(name).join("device")).unwrap();
     }
 
+    /// Adds a display connector to the card, as `card1-<name>` under its DRM directory.
+    pub fn add_display(&self, name: &str, status: &str, modes: &str, edid: &[u8]) {
+        let dir = self
+            .device_dir()
+            .join("drm")
+            .join(&self.name)
+            .join(format!("{}-{name}", self.name));
+        fs::create_dir_all(&dir).unwrap();
+        let enabled = if status == "connected" {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        let dpms = if status == "connected" { "On" } else { "Off" };
+        fs::write(dir.join("status"), format!("{status}\n")).unwrap();
+        fs::write(dir.join("enabled"), format!("{enabled}\n")).unwrap();
+        fs::write(dir.join("dpms"), format!("{dpms}\n")).unwrap();
+        fs::write(dir.join("modes"), modes).unwrap();
+        fs::write(dir.join("edid"), edid).unwrap();
+    }
+
     /// Adds a connector directory such as `card1-DP-1`, which is not a card.
     pub fn add_connector(&self, name: &str) {
         fs::create_dir_all(self.drm_dir(name)).unwrap();
     }
+}
+
+/// The EDID base block of a Dell U2415, with a made-up serial number.
+pub fn fake_edid() -> Vec<u8> {
+    let mut edid = vec![
+        0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, // header
+        0x10, 0xac, 0xb8, 0xa0, 0x00, 0x00, 0x00, 0x00, // DEL, product a0b8, no serial number
+        0x34, 0x1b, 0x01, 0x04, 0xa5, 0x34, 0x20, 0x78, // week 52 of 2017, EDID 1.4, 52x32 cm
+        0x3a, 0x04, 0x95, 0xa9, 0x55, 0x4d, 0x9d, 0x26, 0x10, 0x50, 0x54, 0xa5, 0x4b, 0x00, 0x71,
+        0x4f, 0x81, 0x80, 0xa9, 0x40, 0xd1, 0xc0, 0xd1, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, // standard timings
+        // Detailed timing: 1920x1200 at 154 MHz, 518x324 mm.
+        0x28, 0x3c, 0x80, 0xa0, 0x70, 0xb0, 0x23, 0x40, 0x30, 0x20, 0x36, 0x00, 0x06, 0x44, 0x21,
+        0x00, 0x00, 0x1e,
+    ];
+    let mut text_descriptor = |tag: u8, text: &str| {
+        edid.extend([0, 0, 0, tag, 0]);
+        let mut bytes = text.as_bytes().to_vec();
+        if bytes.len() < 13 {
+            bytes.push(b'\n');
+        }
+        bytes.resize(13, b' ');
+        edid.extend(bytes);
+    };
+    text_descriptor(0xff, "TESTSERIAL01");
+    text_descriptor(0xfc, "DELL U2415");
+    // Range limits.
+    edid.extend([
+        0x00, 0x00, 0x00, 0xfd, 0x00, 0x31, 0x3d, 0x1e, 0x53, 0x11, 0x00, 0x0a, 0x20, 0x20, 0x20,
+        0x20, 0x20, 0x20,
+    ]);
+    edid.push(0); // no extension block
+    let sum = edid.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
+    edid.push(0u8.wrapping_sub(sum));
+    assert_eq!(edid.len(), 128);
+    edid
 }

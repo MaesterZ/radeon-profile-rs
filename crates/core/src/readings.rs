@@ -1,6 +1,9 @@
 use crate::card::Card;
 use crate::control::FanMode;
-use crate::power::{DpmLevel, PowerLevel, PowerProfile, parse_dpm_levels, parse_power_profiles};
+use crate::power::{
+    DpmLevel, PcieLevel, PowerLevel, PowerProfile, parse_dpm_levels, parse_pcie_levels,
+    parse_power_profiles,
+};
 use crate::sysfs::{read_parsed, read_string};
 
 /// The highest `temp<N>_input` index that is looked at.
@@ -19,8 +22,13 @@ pub struct Readings {
     pub fan_percent: Option<f32>,
     pub fan_mode: Option<FanMode>,
     pub gpu_busy_percent: Option<u32>,
+    /// Load of the memory controller.
+    pub mem_busy_percent: Option<u32>,
     pub vram_used_mib: Option<u64>,
     pub vram_total_mib: Option<u64>,
+    /// System memory mapped for the GPU (GTT).
+    pub gtt_used_mib: Option<u64>,
+    pub gtt_total_mib: Option<u64>,
     pub power_w: Option<f32>,
     pub power_cap_w: Option<f32>,
     pub power_level: Option<PowerLevel>,
@@ -34,6 +42,30 @@ pub struct Limits {
     pub power_cap_min_w: Option<f32>,
     pub power_cap_max_w: Option<f32>,
     pub power_cap_default_w: Option<f32>,
+}
+
+/// Hardware details that do not change while the GPU runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Info {
+    pub vbios_version: Option<String>,
+    /// Manufacturer of the VRAM chips, such as `samsung`.
+    pub vram_vendor: Option<String>,
+    pub vram_total_mib: Option<u64>,
+    /// PCIe link as the PCI bus reports it.
+    pub pcie_link: Option<PcieLink>,
+}
+
+/// `current_link_speed`/`width` and `max_link_speed`/`width` of the PCI device.
+///
+/// On cards with an internal PCIe switch (such as Navi 24) this is the link between the
+/// switch and the GPU; [`Card::dpm_pcie`] then gives the link to the motherboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PcieLink {
+    /// Such as `16.0 GT/s PCIe`.
+    pub speed: String,
+    pub width: u32,
+    pub max_speed: Option<String>,
+    pub max_width: Option<u32>,
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -71,8 +103,11 @@ impl Card {
             fan_percent: self.fan_percent(),
             fan_mode: self.fan_mode(),
             gpu_busy_percent: self.device("gpu_busy_percent"),
+            mem_busy_percent: self.device("mem_busy_percent"),
             vram_used_mib: self.device::<u64>("mem_info_vram_used").map(|b| b / MIB),
             vram_total_mib: self.device::<u64>("mem_info_vram_total").map(|b| b / MIB),
+            gtt_used_mib: self.device::<u64>("mem_info_gtt_used").map(|b| b / MIB),
+            gtt_total_mib: self.device::<u64>("mem_info_gtt_total").map(|b| b / MIB),
             // Newer kernels replace power1_average by power1_input on some GPUs.
             power_w: self
                 .hwmon("power1_average")
@@ -112,6 +147,24 @@ impl Card {
         }
     }
 
+    pub fn info(&self) -> Info {
+        let text = |file: &str| read_string(&self.device_file(file));
+        let pcie_link = text("current_link_speed").and_then(|speed| {
+            Some(PcieLink {
+                speed,
+                width: self.device("current_link_width")?,
+                max_speed: text("max_link_speed"),
+                max_width: self.device("max_link_width"),
+            })
+        });
+        Info {
+            vbios_version: text("vbios_version"),
+            vram_vendor: text("mem_info_vram_vendor"),
+            vram_total_mib: self.device::<u64>("mem_info_vram_total").map(|b| b / MIB),
+            pcie_link,
+        }
+    }
+
     pub fn power_level(&self) -> Option<PowerLevel> {
         read_string(&self.device_file("power_dpm_force_performance_level"))?
             .parse()
@@ -133,6 +186,28 @@ impl Card {
     /// Memory clock levels (`pp_dpm_mclk`); empty when not supported.
     pub fn dpm_mclk(&self) -> Vec<DpmLevel> {
         self.dpm_levels("pp_dpm_mclk")
+    }
+
+    /// Data fabric clock levels (`pp_dpm_fclk`); empty when not supported.
+    pub fn dpm_fclk(&self) -> Vec<DpmLevel> {
+        self.dpm_levels("pp_dpm_fclk")
+    }
+
+    /// SoC clock levels (`pp_dpm_socclk`); empty when not supported.
+    pub fn dpm_socclk(&self) -> Vec<DpmLevel> {
+        self.dpm_levels("pp_dpm_socclk")
+    }
+
+    /// Display controller clock levels (`pp_dpm_dcefclk`); empty when not supported.
+    pub fn dpm_dcefclk(&self) -> Vec<DpmLevel> {
+        self.dpm_levels("pp_dpm_dcefclk")
+    }
+
+    /// PCIe link levels (`pp_dpm_pcie`); empty when not supported.
+    pub fn dpm_pcie(&self) -> Vec<PcieLevel> {
+        read_string(&self.device_file("pp_dpm_pcie"))
+            .map(|text| parse_pcie_levels(&text))
+            .unwrap_or_default()
     }
 
     fn dpm_levels(&self, file: &str) -> Vec<DpmLevel> {
@@ -204,6 +279,9 @@ mod tests {
         assert_eq!(r.fan_percent.map(f32::round), Some(35.0));
         assert_eq!(r.fan_mode, Some(FanMode::Auto));
         assert_eq!(r.gpu_busy_percent, Some(12));
+        assert_eq!(r.mem_busy_percent, Some(3));
+        assert_eq!(r.gtt_used_mib, Some(71));
+        assert_eq!(r.gtt_total_mib, Some(15491));
         assert_eq!(r.vram_used_mib, Some(512));
         assert_eq!(r.vram_total_mib, Some(4096));
         assert_eq!(r.power_w, Some(20.0));
@@ -264,5 +342,25 @@ mod tests {
         assert_eq!(card.dpm_sclk().len(), 2);
         assert_eq!(card.dpm_mclk().len(), 3);
         assert_eq!(card.power_profiles().len(), 7);
+        assert_eq!(card.dpm_fclk().len(), 3);
+        assert_eq!(card.dpm_socclk().len(), 3);
+        assert_eq!(card.dpm_pcie().len(), 2);
+        assert!(card.dpm_dcefclk().is_empty());
+    }
+
+    #[test]
+    fn info() {
+        let fake = FakeCard::new("card1");
+        let info = open(&fake).info();
+        assert_eq!(info.vbios_version.as_deref(), Some("113-V508MECH-2OC"));
+        assert_eq!(info.vram_vendor.as_deref(), Some("samsung"));
+        assert_eq!(info.vram_total_mib, Some(4096));
+        let link = info.pcie_link.unwrap();
+        assert_eq!(link.speed, "16.0 GT/s PCIe");
+        assert_eq!(link.width, 16);
+        assert_eq!(link.max_width, Some(16));
+
+        fake.remove_device("current_link_width");
+        assert_eq!(open(&fake).info().pcie_link, None);
     }
 }

@@ -128,6 +128,38 @@ pub fn parse_dpm_levels(text: &str) -> Vec<DpmLevel> {
         .collect()
 }
 
+/// One entry of `pp_dpm_pcie`, such as `1: 16.0GT/s, x4 619Mhz *`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PcieLevel {
+    pub label: String,
+    /// Transfer rate as the kernel writes it, such as `16.0GT/s`.
+    pub speed: String,
+    pub lanes: u32,
+    pub active: bool,
+}
+
+pub fn parse_pcie_levels(text: &str) -> Vec<PcieLevel> {
+    text.lines()
+        .filter_map(|line| {
+            let (label, rest) = line.split_once(':')?;
+            let rest = rest.trim();
+            let (speed, rest) = rest.split_once(',')?;
+            let lanes = rest
+                .split_whitespace()
+                .next()?
+                .strip_prefix('x')?
+                .parse()
+                .ok()?;
+            Some(PcieLevel {
+                label: label.trim().to_owned(),
+                speed: speed.trim().to_owned(),
+                lanes,
+                active: rest.ends_with('*'),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +236,28 @@ mod tests {
             ]
         );
         assert!(parse_dpm_levels("garbage\n0: Mhz\n").is_empty());
+    }
+
+    #[test]
+    fn pcie_levels() {
+        let levels = parse_pcie_levels("0: 2.5GT/s, x1 81Mhz \n1: 16.0GT/s, x4 619Mhz *\n");
+        assert_eq!(
+            levels,
+            [
+                PcieLevel {
+                    label: "0".into(),
+                    speed: "2.5GT/s".into(),
+                    lanes: 1,
+                    active: false
+                },
+                PcieLevel {
+                    label: "1".into(),
+                    speed: "16.0GT/s".into(),
+                    lanes: 4,
+                    active: true
+                },
+            ]
+        );
+        assert!(parse_pcie_levels("0: 500Mhz *\n").is_empty());
     }
 }

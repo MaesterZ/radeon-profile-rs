@@ -11,6 +11,7 @@
 
 mod card;
 mod control;
+mod display;
 mod error;
 pub mod fan;
 mod power;
@@ -23,7 +24,11 @@ pub mod testing;
 
 pub use card::{Card, detect_cards, is_valid_card_name};
 pub use control::{Attribute, FanMode};
+pub use display::{Connector, ConnectorStatus, Monitor, Timing, parse_edid};
 pub use error::{Error, Result};
-pub use power::{DpmLevel, PowerLevel, PowerProfile, parse_dpm_levels, parse_power_profiles};
-pub use readings::{Limits, Readings};
+pub use power::{
+    DpmLevel, PcieLevel, PowerLevel, PowerProfile, parse_dpm_levels, parse_pcie_levels,
+    parse_power_profiles,
+};
+pub use readings::{Info, Limits, PcieLink, Readings};
 pub use sysfs::Sysfs;
