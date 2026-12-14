@@ -15,6 +15,8 @@ mod error;
 pub mod fan;
 mod power;
 mod readings;
+#[cfg(feature = "settings")]
+pub mod settings;
 mod sysfs;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

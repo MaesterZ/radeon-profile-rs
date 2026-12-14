@@ -13,6 +13,7 @@ radeon-profile-protocol = { path = "crates/protocol" }
 anyhow = "1"
 env_logger = { version = "0.11", default-features = false }
 log = "0.4"
+roxmltree = "0.21"
 tempfile = "3"
 thiserror = "2"
 
