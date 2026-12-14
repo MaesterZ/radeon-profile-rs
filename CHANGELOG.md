@@ -1,5 +1,12 @@
 # [2026-12-14]
 
+## Reading history
+
+The core crate keeps the readings of the last 10 minutes (the default time range of the C++
+graphs) and the minimum, average and maximum of each value since the start. The graphs of the
+GUI will be drawn from it. `radeon-profile record SECONDS` reads the card for a while and prints
+those statistics.
+
 ## Clear message when the daemon drops the client
 
 When the daemon closes the connection, for example after 20 seconds without a message, the

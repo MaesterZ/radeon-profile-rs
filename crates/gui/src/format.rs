@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use radeon_profile_core::fan::FanCurve;
+use radeon_profile_core::history::{History, Metric};
 use radeon_profile_core::settings::Settings;
 use radeon_profile_core::{
     Card, Connector, ConnectorStatus, DpmLevel, FanMode, PowerLevel, Readings,
@@ -224,6 +225,35 @@ fn dpm_levels(levels: &[DpmLevel]) -> String {
     levels.join("  ")
 }
 
+/// Current, minimum, average and maximum of each value read.
+pub fn stats(history: &History) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{:<24} {:>9} {:>9} {:>9} {:>9}",
+        "", "now", "min", "avg", "max"
+    );
+    let mut readings = 0;
+    for metric in Metric::ALL {
+        let Some(s) = history.stats(metric) else {
+            continue;
+        };
+        readings = readings.max(s.count());
+        let unit = metric.unit();
+        let _ = writeln!(
+            out,
+            "{:<24} {:>9.1} {:>9.1} {:>9.1} {:>9.1}  {unit}",
+            metric.label(),
+            s.last,
+            s.min,
+            s.average(),
+            s.max
+        );
+    }
+    let _ = writeln!(out, "{readings} readings");
+    out
+}
+
 /// The card's connectors and the monitors plugged into them.
 pub fn displays(card: &Card, connectors: &[Connector]) -> String {
     let mut out = String::new();
@@ -315,6 +345,23 @@ mod tests {
              Size:         518 x 324 mm (24.1\")\n    \
              Year:         2017\n    \
              Modes:        1920x1200 1920x1080\n"
+        );
+    }
+
+    #[test]
+    fn stats_table() {
+        let mut history = History::default();
+        for temp in [40.0, 50.0] {
+            history.push(Readings {
+                temp_edge_c: Some(temp),
+                ..Readings::default()
+            });
+        }
+        assert_eq!(
+            stats(&history),
+            "                               now       min       avg       max\n\
+             Temperature (edge)            50.0      40.0      45.0      50.0  °C\n\
+             2 readings\n"
         );
     }
 
