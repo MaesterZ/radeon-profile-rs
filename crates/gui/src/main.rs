@@ -8,6 +8,7 @@ mod curve_edit;
 mod daemon;
 mod fan_tab;
 mod format;
+mod info_tab;
 mod model;
 mod power_tab;
 
