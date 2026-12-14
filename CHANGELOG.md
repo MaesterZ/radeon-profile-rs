@@ -1,3 +1,23 @@
+# [2026-12-14]
+
+## Fan profiles and settings of the C++ version
+
+The command-line front-end now reads the configuration of the C++ version from
+`~/.config/radeon-profile/` (or `$XDG_CONFIG_HOME`), and from the legacy
+`~/.radeon-profile-settings` and `~/.radeon-profile-auxstuff` files when the new ones do not
+exist, as the C++ code does. Saved fan curves carry over: `radeon-profile fan profiles` lists
+them, and `radeon-profile fan curve [PROFILE]` follows the selected profile (or the one named)
+with the saved hysteresis. `watch` uses the saved refresh interval. The files are only read,
+never written.
+
+The hysteresis is no longer a command-line argument: it comes from the settings, and is 0 °C
+when none is saved, the default of the C++ version (the previous default here was 2 °C).
+
+Invalid fan steps (not a number, above 100 °C or 100 %) are skipped with a warning; the C++
+version read a step that was not a number as 0. A malformed file falls back to the defaults
+instead of stopping the program. Reading the XML file adds `roxmltree`, a small parser without
+dependencies, behind the `settings` feature of the core crate so the daemon does not use it.
+
 # [2026-12-12]
 
 ## First working core, daemon and command-line front-end

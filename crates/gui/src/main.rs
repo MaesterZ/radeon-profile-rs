@@ -9,7 +9,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use radeon_profile_core::fan::{FanController, FanCurve};
+use radeon_profile_core::fan::FanController;
+use radeon_profile_core::settings::{ConfigPaths, Settings};
 use radeon_profile_core::{Card, FanMode, PowerLevel, Sysfs, detect_cards};
 use radeon_profile_protocol::{Client, PING_INTERVAL, Request};
 
@@ -18,14 +19,18 @@ Usage: radeon-profile [--card cardN] [COMMAND]
 
 Commands:
   status                 Show the card, its settings and current values (default)
-  watch [SECONDS]        Print the current values every SECONDS (default 1)
+  watch [SECONDS]        Print the current values every SECONDS
+                         (default: the refresh interval of the settings, or 1)
   fan auto               Let the firmware control the fan
   fan fixed PERCENT      Hold a fixed fan speed until Ctrl-C
-  fan curve [HYST]       Follow the default fan curve until Ctrl-C
-                         (HYST: hysteresis in °C when cooling down, default 2)
+  fan profiles           List the fan profiles (* marks the selected one)
+  fan curve [PROFILE]    Follow a fan profile until Ctrl-C (default: the selected one)
   power-level LEVEL      Set power_dpm_force_performance_level
   power-profile INDEX    Select an entry of pp_power_profile_mode
   power-cap WATTS        Set the power cap
+
+Fan profiles, the selected profile, the fan hysteresis and the refresh interval are read
+from the settings of the C++ version (~/.config/radeon-profile/).
 
 Reading works as a normal user. Changing settings goes through radeon-profile-daemon.
 When this program exits, the daemon gives fan control back to the firmware.
@@ -63,20 +68,20 @@ fn main() -> Result<()> {
             .context("no AMD GPU using the amdgpu driver was found")?,
     };
 
+    let settings = load_settings();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] | ["status"] => print!("{}", format::status(&card)),
-        ["watch"] => watch(&card, 1.0)?,
+        ["watch"] => watch(&card, settings.update_interval_s)?,
         ["watch", seconds] => watch(&card, seconds.parse().context("invalid number of seconds")?)?,
         ["fan", "auto"] => send(&Request::SetFanMode {
             card: name(&card),
             mode: FanMode::Auto,
         })?,
         ["fan", "fixed", percent] => fan_fixed(&card, percent.parse().context("invalid percent")?)?,
-        ["fan", "curve"] => fan_curve(&card, 2.0)?,
-        ["fan", "curve", hysteresis] => {
-            fan_curve(&card, hysteresis.parse().context("invalid hysteresis")?)?
-        }
+        ["fan", "profiles"] => print!("{}", format::fan_profiles(&settings)),
+        ["fan", "curve"] => fan_curve(&card, &settings, None)?,
+        ["fan", "curve", profile] => fan_curve(&card, &settings, Some(profile))?,
         ["power-level", level] => {
             let level: PowerLevel = level.parse()?;
             send(&Request::SetPowerLevel {
@@ -101,6 +106,19 @@ fn main() -> Result<()> {
         _ => bail!("unknown command\n\n{USAGE}"),
     }
     Ok(())
+}
+
+fn load_settings() -> Settings {
+    match ConfigPaths::for_user() {
+        Some(paths) => {
+            log::debug!("reading settings from {}", paths.settings.display());
+            Settings::load(&paths)
+        }
+        None => {
+            log::warn!("HOME is not set, using the default settings");
+            Settings::default()
+        }
+    }
 }
 
 fn name(card: &Card) -> String {
@@ -170,18 +188,23 @@ fn fan_fixed(card: &Card, percent: f32) -> Result<()> {
     hold_fan(card, |_| std::mem::take(&mut first).then_some(percent))
 }
 
-fn fan_curve(card: &Card, hysteresis: f32) -> Result<()> {
-    if !(0.0..=20.0).contains(&hysteresis) {
-        bail!("the hysteresis must be between 0 and 20 °C");
-    }
-    let mut controller = FanController::new(FanCurve::default(), hysteresis);
-    let points: Vec<String> = controller
-        .curve()
-        .points()
-        .iter()
-        .map(|p| format!("{}°C→{}%", p.temp_c, p.percent))
-        .collect();
-    eprintln!("Fan curve: {}", points.join(", "));
+fn fan_curve(card: &Card, settings: &Settings, profile: Option<&str>) -> Result<()> {
+    let (name, curve) = match profile {
+        Some(name) => settings
+            .fan_profiles
+            .get_key_value(name)
+            .map(|(name, curve)| (name.as_str(), curve))
+            .with_context(|| {
+                format!("no fan profile named {name:?} (see `radeon-profile fan profiles`)")
+            })?,
+        None => settings.current_fan_profile(),
+    };
+    let hysteresis = settings.temperature_hysteresis_c;
+    eprintln!(
+        "Fan profile {name:?}: {}, hysteresis {hysteresis}°C",
+        format::fan_curve(curve)
+    );
+    let mut controller = FanController::new(curve.clone(), hysteresis as f32);
 
     hold_fan(card, |card| {
         let readings = card.read();

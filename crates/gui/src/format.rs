@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 
+use radeon_profile_core::fan::FanCurve;
+use radeon_profile_core::settings::Settings;
 use radeon_profile_core::{Card, FanMode, PowerLevel, Readings};
 
 fn fan_mode(mode: FanMode) -> &'static str {
@@ -9,6 +11,32 @@ fn fan_mode(mode: FanMode) -> &'static str {
         FanMode::Manual => "manual",
         FanMode::Auto => "auto",
     }
+}
+
+/// `40°C→35%, 65°C→100%`.
+pub fn fan_curve(curve: &FanCurve) -> String {
+    let points: Vec<String> = curve
+        .points()
+        .iter()
+        .map(|p| format!("{}°C→{}%", p.temp_c, p.percent))
+        .collect();
+    points.join(", ")
+}
+
+/// One line per fan profile; `*` marks the selected one.
+pub fn fan_profiles(settings: &Settings) -> String {
+    let (current, _) = settings.current_fan_profile();
+    let mut out = String::new();
+    for (name, curve) in &settings.fan_profiles {
+        let mark = if name == current { "*" } else { " " };
+        let _ = writeln!(out, "{mark} {name}: {}", fan_curve(curve));
+    }
+    let _ = writeln!(
+        out,
+        "Hysteresis when cooling down: {}°C",
+        settings.temperature_hysteresis_c
+    );
+    out
 }
 
 /// One line with every available value.
@@ -153,6 +181,15 @@ pub fn status(card: &Card) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fan_profile_list() {
+        let settings = Settings::default();
+        assert_eq!(
+            fan_profiles(&settings),
+            "* default: 40°C→35%, 65°C→100%\nHysteresis when cooling down: 0°C\n"
+        );
+    }
 
     #[test]
     fn empty_readings() {

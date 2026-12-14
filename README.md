@@ -77,7 +77,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now radeon-profile-daemon
 
 ./target/release/radeon-profile fan fixed 50      # until Ctrl-C
-./target/release/radeon-profile fan curve         # until Ctrl-C
+./target/release/radeon-profile fan profiles      # saved by the C++ version
+./target/release/radeon-profile fan curve         # selected profile, until Ctrl-C
 ./target/release/radeon-profile power-level auto
 ./target/release/radeon-profile power-profile 1
 ./target/release/radeon-profile power-cap 80
