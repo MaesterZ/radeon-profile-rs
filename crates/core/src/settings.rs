@@ -295,7 +295,7 @@ fn write_atomically(path: &Path, contents: &str) -> Result<()> {
 
 /// The `<FanProfiles>` element, indented like `QXmlStreamWriter` does in the C++ version.
 fn fan_profiles_xml(profiles: &BTreeMap<String, FanCurve>, indent: &str) -> String {
-    let mut out = format!("<FanProfiles>\n");
+    let mut out = String::from("<FanProfiles>\n");
     for (name, curve) in profiles {
         let _ = writeln!(
             out,
