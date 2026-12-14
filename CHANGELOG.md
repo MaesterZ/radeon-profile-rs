@@ -1,5 +1,20 @@
 # [2026-12-14]
 
+## Connected displays and more card details
+
+`radeon-profile displays` lists the card's display connectors, whether a monitor is plugged in
+and enabled, its DPMS state and its resolutions. For each monitor, the EDID gives the
+manufacturer (named through `pnp.ids`, as in the C++ version), model, native mode and refresh
+rate, size and year. The C++ version asked the X server through Xrandr; reading sysfs works on
+Wayland and without a display server. Writeback connectors are left out, and an EDID with a
+bad header or checksum is ignored.
+
+`radeon-profile status` now also shows the PCIe link, the PCIe DPM levels, the VBIOS version,
+the VRAM size and vendor, and the fabric, SoC and display clock levels. The current readings
+add the memory controller load and the GTT (system memory used by the GPU). Cards with an
+internal PCIe switch, such as Navi 24, report the switch link (x16) in `current_link_width`;
+the PCIe levels show the real link to the motherboard (x4 on an RX 6500 XT).
+
 ## Fan profiles and settings of the C++ version
 
 The command-line front-end now reads the configuration of the C++ version from

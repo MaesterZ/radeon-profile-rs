@@ -19,6 +19,7 @@ Usage: radeon-profile [--card cardN] [COMMAND]
 
 Commands:
   status                 Show the card, its settings and current values (default)
+  displays               Show the display connectors and the connected monitors
   watch [SECONDS]        Print the current values every SECONDS
                          (default: the refresh interval of the settings, or 1)
   fan auto               Let the firmware control the fan
@@ -72,6 +73,7 @@ fn main() -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] | ["status"] => print!("{}", format::status(&card)),
+        ["displays"] => print!("{}", format::displays(&card, &card.connectors(&sysfs))),
         ["watch"] => watch(&card, settings.update_interval_s)?,
         ["watch", seconds] => watch(&card, seconds.parse().context("invalid number of seconds")?)?,
         ["fan", "auto"] => send(&Request::SetFanMode {

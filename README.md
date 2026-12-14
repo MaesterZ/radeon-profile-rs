@@ -66,6 +66,7 @@ Monitoring, as a normal user:
 ```bash
 ./target/release/radeon-profile status
 ./target/release/radeon-profile watch
+./target/release/radeon-profile displays
 ```
 
 Changing settings needs the daemon:
