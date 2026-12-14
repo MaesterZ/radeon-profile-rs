@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use radeon_profile_core::fan::FanController;
+use radeon_profile_core::history::History;
 use radeon_profile_core::settings::{ConfigPaths, Settings};
 use radeon_profile_core::{Card, FanMode, PowerLevel, Sysfs, detect_cards};
 use radeon_profile_protocol::{Client, Error as ProtocolError, PING_INTERVAL, Request};
@@ -20,6 +21,7 @@ Usage: radeon-profile [--card cardN] [COMMAND]
 Commands:
   status                 Show the card, its settings and current values (default)
   displays               Show the display connectors and the connected monitors
+  record SECONDS         Read the card for SECONDS, then show min/avg/max of each value
   watch [SECONDS]        Print the current values every SECONDS
                          (default: the refresh interval of the settings, or 1)
   fan auto               Let the firmware control the fan
@@ -74,6 +76,11 @@ fn main() -> Result<()> {
     match args.as_slice() {
         [] | ["status"] => print!("{}", format::status(&card)),
         ["displays"] => print!("{}", format::displays(&card, &card.connectors(&sysfs))),
+        ["record", seconds] => record(
+            &card,
+            seconds.parse().context("invalid number of seconds")?,
+            settings.update_interval_s,
+        )?,
         ["watch"] => watch(&card, settings.update_interval_s)?,
         ["watch", seconds] => watch(&card, seconds.parse().context("invalid number of seconds")?)?,
         ["fan", "auto"] => send(&Request::SetFanMode {
@@ -144,6 +151,28 @@ fn watch(card: &Card, seconds: f64) -> Result<()> {
         println!("{}", format::readings_line(&card.read()));
         sleep(Duration::from_secs_f64(seconds));
     }
+}
+
+fn record(card: &Card, seconds: f64, interval: f64) -> Result<()> {
+    if !(1.0..=86_400.0).contains(&seconds) {
+        bail!("the duration must be between 1 and 86400 seconds");
+    }
+    let duration = Duration::from_secs_f64(seconds);
+    let mut history = History::new(duration);
+    let start = Instant::now();
+    eprintln!(
+        "Reading {} every {interval} s for {seconds} s...",
+        card.name()
+    );
+    loop {
+        history.push(card.read());
+        if start.elapsed() >= duration {
+            break;
+        }
+        sleep(Duration::from_secs_f64(interval));
+    }
+    print!("{}", format::stats(&history));
+    Ok(())
 }
 
 fn pwm_for(card: &Card, percent: f32) -> Result<u32> {
