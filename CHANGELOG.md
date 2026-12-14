@@ -1,5 +1,12 @@
 # [2026-12-14]
 
+## Info tab and desktop entry
+
+The window gets an Info tab: the card details (PCI, VBIOS, VRAM, PCIe link and levels), the
+clock levels with the active one highlighted, and the display connectors with the monitors
+plugged into them, read from their EDID. The window now has the application icon, and
+`dist/` has a desktop entry (`radeon-profile.desktop`) and the icon of the C++ version.
+
 ## Fan and power controls in the window
 
 The window gets Fan and Power tabs, which go through the daemon like the command-line front-end.

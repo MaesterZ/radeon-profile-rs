@@ -79,6 +79,11 @@ sudo install -m 644 dist/radeon-profile-daemon.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now radeon-profile-daemon
 
+# Optional: application menu entry
+sudo install -m 755 target/release/radeon-profile /usr/local/bin/
+sudo install -m 644 dist/radeon-profile.desktop /usr/local/share/applications/
+sudo install -m 644 dist/radeon-profile.png /usr/local/share/icons/hicolor/512x512/apps/
+
 ./target/release/radeon-profile fan fixed 50      # until Ctrl-C
 ./target/release/radeon-profile fan profiles      # saved by the C++ version
 ./target/release/radeon-profile fan curve         # selected profile, until Ctrl-C

@@ -1,13 +1,14 @@
-//! The main window: card details, then the Monitor, Fan and Power tabs.
+//! The main window: card details, then the Monitor, Fan, Power and Info tabs.
 
 use std::time::Duration;
 
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use radeon_profile_core::history::{Metric, Unit};
-use radeon_profile_core::{Card, Info, Limits};
+use radeon_profile_core::{Card, Info, Limits, Sysfs};
 
 use crate::fan_tab::{Config, FanTab};
+use crate::info_tab::InfoTab;
 use crate::model::{self, Model, SharedModel};
 use crate::power_tab::PowerTab;
 
@@ -35,6 +36,7 @@ enum Tab {
     Monitor,
     Fan,
     Power,
+    Info,
 }
 
 pub struct App {
@@ -45,6 +47,7 @@ pub struct App {
     config: Config,
     fan: FanTab,
     power: PowerTab,
+    info_tab: InfoTab,
 }
 
 /// Opens the window and runs until it is closed.
@@ -58,13 +61,19 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
         fan: FanTab::new(&config.settings),
         config,
         power: PowerTab::default(),
+        info_tab: InfoTab::new(Sysfs::system()),
     };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Radeon Profile")
+        .with_app_id("radeon-profile")
+        .with_inner_size([1100.0, 760.0])
+        .with_min_inner_size([640.0, 480.0]);
+    match eframe::icon_data::from_png_bytes(include_bytes!("../../../dist/radeon-profile.png")) {
+        Ok(icon) => viewport = viewport.with_icon(icon),
+        Err(err) => log::warn!("cannot load the window icon: {err}"),
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Radeon Profile")
-            .with_app_id("radeon-profile")
-            .with_inner_size([1100.0, 760.0])
-            .with_min_inner_size([640.0, 480.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -78,12 +87,13 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
     .map_err(|err| anyhow::anyhow!("cannot open the window: {err}"))
 }
 
-/// The tab shown first: `RADEON_PROFILE_TAB=fan` or `power` opens another one (handy to take
-/// screenshots without clicking).
+/// The tab shown first: `RADEON_PROFILE_TAB=fan`, `power` or `info` opens another one (handy to
+/// take screenshots without clicking).
 fn initial_tab() -> Tab {
     match std::env::var("RADEON_PROFILE_TAB").as_deref() {
         Ok("fan") => Tab::Fan,
         Ok("power") => Tab::Power,
+        Ok("info") => Tab::Info,
         _ => Tab::Monitor,
     }
 }
@@ -100,6 +110,7 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Monitor, "Monitor");
                 ui.selectable_value(&mut self.tab, Tab::Fan, "Fan");
                 ui.selectable_value(&mut self.tab, Tab::Power, "Power");
+                ui.selectable_value(&mut self.tab, Tab::Info, "Info");
             });
             ui.add_space(2.0);
         });
@@ -129,6 +140,11 @@ impl eframe::App for App {
                         model.history.latest(),
                         &mut model.daemon,
                     );
+                });
+            }
+            Tab::Info => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.info_tab.ui(ui, &model.card, &self.info);
                 });
             }
         }
