@@ -53,7 +53,40 @@ impl Client {
     }
 
     fn exchange(&mut self, request: &Request) -> Result<Response> {
-        write_message(&mut self.stream, request)?;
-        read_message(&mut self.stream)?.ok_or(Error::Disconnected)
+        write_message(&mut self.stream, request).map_err(closed_as_disconnected)?;
+        read_message(&mut self.stream)
+            .map_err(closed_as_disconnected)?
+            .ok_or(Error::Disconnected)
+    }
+}
+
+/// A connection the daemon closed fails with `BrokenPipe` or `ConnectionReset`, depending on
+/// timing: report both as [`Error::Disconnected`].
+fn closed_as_disconnected(err: Error) -> Error {
+    match err {
+        Error::Io(io)
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Error::Disconnected
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_connection_is_disconnected() {
+        let (client_side, server_side) = UnixStream::pair().unwrap();
+        drop(server_side);
+        let mut client = Client {
+            stream: client_side,
+        };
+        assert!(matches!(client.ping(), Err(Error::Disconnected)));
     }
 }

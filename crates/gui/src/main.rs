@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use radeon_profile_core::fan::FanController;
 use radeon_profile_core::settings::{ConfigPaths, Settings};
 use radeon_profile_core::{Card, FanMode, PowerLevel, Sysfs, detect_cards};
-use radeon_profile_protocol::{Client, PING_INTERVAL, Request};
+use radeon_profile_protocol::{Client, Error as ProtocolError, PING_INTERVAL, Request};
 
 const USAGE: &str = "\
 Usage: radeon-profile [--card cardN] [COMMAND]
@@ -164,17 +164,28 @@ fn hold_fan(card: &Card, mut step: impl FnMut(&Card) -> Option<f32>) -> Result<(
     })?;
     eprintln!("Fan in manual mode. Press Ctrl-C to give control back to the firmware.");
 
+    let lost = |err: ProtocolError| match err {
+        ProtocolError::Disconnected => anyhow::anyhow!(
+            "the daemon closed the connection (it does after {} s without a message) \
+             and gave fan control back to the firmware",
+            radeon_profile_protocol::WATCHDOG_TIMEOUT.as_secs()
+        ),
+        other => other.into(),
+    };
+
     let mut last_request = Instant::now();
     loop {
         if let Some(percent) = step(card) {
             let pwm = pwm_for(card, percent)?;
-            client.request(&Request::SetFanPwm {
-                card: name(card),
-                pwm,
-            })?;
+            client
+                .request(&Request::SetFanPwm {
+                    card: name(card),
+                    pwm,
+                })
+                .map_err(lost)?;
             last_request = Instant::now();
         } else if last_request.elapsed() >= PING_INTERVAL {
-            client.ping()?;
+            client.ping().map_err(lost)?;
             last_request = Instant::now();
         }
         println!("{}", format::readings_line(&card.read()));

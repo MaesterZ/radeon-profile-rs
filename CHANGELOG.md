@@ -1,5 +1,12 @@
 # [2026-12-14]
 
+## Clear message when the daemon drops the client
+
+When the daemon closes the connection, for example after 20 seconds without a message, the
+client used to stop with a bare `Broken pipe` error. It now says that the daemon closed the
+connection and gave fan control back to the firmware. Tested on an RX 6500 XT with the Rust
+daemon installed: fixed speed, the saved fan curve, and the watchdog on a frozen client.
+
 ## Connected displays and more card details
 
 `radeon-profile displays` lists the card's display connectors, whether a monitor is plugged in
