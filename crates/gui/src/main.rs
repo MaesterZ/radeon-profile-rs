@@ -4,7 +4,12 @@
 //! same features.
 
 mod app;
+mod curve_edit;
+mod daemon;
+mod fan_tab;
 mod format;
+mod model;
+mod power_tab;
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -77,7 +82,14 @@ fn main() -> Result<()> {
     let settings = load_settings();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] => app::run(card, settings.update_interval_s)?,
+        [] => app::run(
+            card,
+            fan_tab::Config {
+                settings,
+                read_from: ConfigPaths::for_user(),
+                write_to: ConfigPaths::for_user_writing(),
+            },
+        )?,
         ["status"] => print!("{}", format::status(&card)),
         ["displays"] => print!("{}", format::displays(&card, &card.connectors(&sysfs))),
         ["record", seconds] => record(
