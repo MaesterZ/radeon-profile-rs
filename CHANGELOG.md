@@ -1,5 +1,24 @@
 # [2026-12-14]
 
+## Fan and power controls in the window
+
+The window gets Fan and Power tabs, which go through the daemon like the command-line front-end.
+
+The Fan tab sets the fan to automatic, a fixed speed, or a curve. The curve editor shows the
+selected profile with the current temperature: drag a point to move it, double-click to add
+one, right-click to remove one. Profiles can be saved, saved under a new name, reverted and
+deleted (except `default`), and the hysteresis changed. Changes are saved to the files of the
+C++ version, touching only the fan profiles and those two keys, so both versions keep reading
+them.
+
+The Power tab sets the power level, the power profile (`CUSTOM` is not supported) and the
+power cap, within the limits of the card.
+
+Reading the card and driving the fan now run in a background thread instead of the drawing
+loop, so the fan curve keeps running when the window is hidden or minimised and the compositor
+stops giving it frames. Closing the window gives fan control back to the firmware, as the
+command-line front-end does; the power level, profile and cap stay as set.
+
 ## First window
 
 `radeon-profile` without a command now opens a window, built with egui: the card name and

@@ -7,9 +7,9 @@ This is a Rust rewrite of [`radeon-profile`](https://github.com/MaesterZ/radeon-
 [`radeon-profile-daemon`](https://github.com/MaesterZ/radeon-profile-daemon), combined in one
 repository.
 
-> **Status: early development.** The daemon and a command-line front-end work. The window
-> shows the card and graphs, but cannot change settings yet: use the command-line front-end
-> for that.
+> **Status: early development.** The window monitors the card and controls the fan (automatic,
+> fixed speed, or a curve with an editor), the power level, the power profile and the power
+> cap, through the daemon. Events, launch profiles and overclocking are not there yet.
 
 # Goals
 
