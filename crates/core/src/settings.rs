@@ -5,12 +5,17 @@
 //! `~/.radeon-profile-settings` and `~/.radeon-profile-auxstuff`; like the C++ code, those
 //! are read when the new settings file does not exist.
 //!
-//! The files are only read. Missing or malformed files and entries fall back to the C++
-//! defaults, with a warning in the log.
+//! Missing or malformed files and entries fall back to the C++ defaults, with a warning in the
+//! log. Saving ([`Settings::save`]) changes only what this crate knows: the fan profiles element
+//! of the XML file and a few keys of the INI file. Events, plots and every other key are kept as
+//! they are, so the C++ version keeps working with the same files.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::error::{Error, Result};
 use crate::fan::{FanCurve, FanPoint};
 
 const SETTINGS_FILE: &str = "radeon-profile-settings";
@@ -39,12 +44,25 @@ impl ConfigPaths {
     /// `~/.config/radeon-profile`), or the legacy files in the home directory when the new
     /// settings file does not exist. `None` when neither `HOME` nor `XDG_CONFIG_HOME` is set.
     pub fn for_user() -> Option<Self> {
+        let (xdg, home) = Self::user_dirs();
+        Self::resolve(xdg, home)
+    }
+
+    /// Where settings are saved: always the current location, never the legacy files (as in
+    /// the C++ version).
+    pub fn for_user_writing() -> Option<Self> {
+        let (xdg, home) = Self::user_dirs();
+        let config = xdg.or_else(|| home.map(|h| h.join(".config")))?;
+        Some(Self::in_dir(&config.join("radeon-profile")))
+    }
+
+    fn user_dirs() -> (Option<PathBuf>, Option<PathBuf>) {
         let var = |name| {
             std::env::var_os(name)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
-        Self::resolve(var("XDG_CONFIG_HOME"), var("HOME"))
+        (var("XDG_CONFIG_HOME"), var("HOME"))
     }
 
     fn resolve(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> Option<Self> {
@@ -121,6 +139,34 @@ impl Settings {
             .unwrap_or((DEFAULT_FAN_PROFILE, &DEFAULT_CURVE))
     }
 
+    /// Saves the fan profiles, the selected profile and the hysteresis to `to`, keeping
+    /// everything else of the files in `from` (normally the same paths, or the legacy files the
+    /// settings were read from).
+    pub fn save(&self, from: &ConfigPaths, to: &ConfigPaths) -> Result<()> {
+        if let Some(dir) = to.settings.parent() {
+            std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
+        }
+
+        let aux = read_file(&from.aux_stuff).unwrap_or_default();
+        write_atomically(
+            &to.aux_stuff,
+            &replace_fan_profiles(&aux, &self.fan_profiles),
+        )?;
+
+        let ini = read_file(&from.settings).unwrap_or_default();
+        let ini = set_ini_values(
+            &ini,
+            &[
+                ("fanProfileName", self.fan_profile_name.as_str()),
+                (
+                    "temperatureHysteresis",
+                    &self.temperature_hysteresis_c.to_string(),
+                ),
+            ],
+        );
+        write_atomically(&to.settings, &ini)
+    }
+
     fn apply_ini(&mut self, values: &BTreeMap<String, String>) {
         let get = |key: &str| values.get(key).map(String::as_str);
 
@@ -192,7 +238,12 @@ fn parse_ini(text: &str) -> BTreeMap<String, String> {
 fn unescape_ini(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
+    // First half of a UTF-16 surrogate pair written as two `\x` escapes.
+    let mut high_surrogate: Option<u32> = None;
     while let Some(c) = chars.next() {
+        if c != '\\' || chars.peek() != Some(&'x') {
+            high_surrogate = None;
+        }
         match c {
             '"' => {} // quotes only delimit; their content is unescaped the same way
             '\\' => match chars.next() {
@@ -210,13 +261,203 @@ fn unescape_ini(value: &str) -> String {
                         digits += 1;
                         chars.next();
                     }
-                    out.extend(char::from_u32(code));
+                    match (high_surrogate.take(), code) {
+                        (_, 0xd800..=0xdbff) => high_surrogate = Some(code),
+                        (Some(high), 0xdc00..=0xdfff) => out.extend(char::from_u32(
+                            0x10000 + ((high - 0xd800) << 10) + (code - 0xdc00),
+                        )),
+                        _ => out.extend(char::from_u32(code)),
+                    }
                 }
                 Some(other) => out.push(other),
                 None => {}
             },
             c => out.push(c),
         }
+    }
+    out
+}
+
+/// Writes `contents` to a temporary file next to `path`, then renames it over `path`, so a
+/// crash never leaves a half-written file. The directory is the user's own, not a shared one.
+fn write_atomically(path: &Path, contents: &str) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".new");
+    let tmp = PathBuf::from(tmp);
+
+    let mut file = std::fs::File::create(&tmp).map_err(|err| Error::io(&tmp, err))?;
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|err| Error::io(&tmp, err))?;
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|err| Error::io(path, err))
+}
+
+/// The `<FanProfiles>` element, indented like `QXmlStreamWriter` does in the C++ version.
+fn fan_profiles_xml(profiles: &BTreeMap<String, FanCurve>, indent: &str) -> String {
+    let mut out = format!("<FanProfiles>\n");
+    for (name, curve) in profiles {
+        let _ = writeln!(
+            out,
+            "{indent}    <fanProfile name=\"{}\">",
+            escape_xml(name)
+        );
+        for p in curve.points() {
+            let _ = writeln!(
+                out,
+                "{indent}        <step temperature=\"{}\" speed=\"{}\"/>",
+                p.temp_c, p.percent
+            );
+        }
+        let _ = writeln!(out, "{indent}    </fanProfile>");
+    }
+    let _ = write!(out, "{indent}</FanProfiles>");
+    out
+}
+
+fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Replaces the `<FanProfiles>` element of an auxstuff document, keeping the rest byte for
+/// byte. Adds it when missing; starts a new document when `xml` is empty or malformed.
+fn replace_fan_profiles(xml: &str, profiles: &BTreeMap<String, FanCurve>) -> String {
+    let fresh = || {
+        format!(
+            "<?xml version=\"1.0\"?>\n<auxStuff>\n    {}\n</auxStuff>\n",
+            fan_profiles_xml(profiles, "    ")
+        )
+    };
+    let doc = match roxmltree::Document::parse(xml) {
+        Ok(doc) => doc,
+        Err(err) => {
+            if !xml.trim().is_empty() {
+                log::warn!("replacing a malformed auxstuff file: {err}");
+            }
+            return fresh();
+        }
+    };
+    let root = doc.root_element();
+
+    if let Some(node) = root.children().find(|n| n.has_tag_name("FanProfiles")) {
+        let range = node.range();
+        let indent = line_indent(xml, range.start);
+        return format!(
+            "{}{}{}",
+            &xml[..range.start],
+            fan_profiles_xml(profiles, indent),
+            &xml[range.end..]
+        );
+    }
+
+    // No FanProfiles element: insert it before the closing tag of the root.
+    match xml[..root.range().end].rfind("</") {
+        Some(close) if root.has_children() => format!(
+            "{}    {}\n{}",
+            &xml[..close],
+            fan_profiles_xml(profiles, "    "),
+            &xml[close..]
+        ),
+        _ => fresh(),
+    }
+}
+
+/// The spaces before `pos` on its line.
+fn line_indent(text: &str, pos: usize) -> &str {
+    let line_start = text[..pos].rfind('\n').map_or(0, |i| i + 1);
+    let before = &text[line_start..pos];
+    if before.chars().all(|c| c == ' ' || c == '\t') {
+        before
+    } else {
+        ""
+    }
+}
+
+/// Sets keys of the `[General]` section of a `QSettings` INI file, keeping the other lines.
+fn set_ini_values(ini: &str, values: &[(&str, &str)]) -> String {
+    let mut lines: Vec<String> = ini.lines().map(str::to_owned).collect();
+    let general = lines
+        .iter()
+        .position(|l| l.trim() == "[General]")
+        .unwrap_or_else(|| {
+            lines.insert(0, "[General]".to_owned());
+            0
+        });
+    let section_end = lines[general + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .map_or(lines.len(), |i| general + 1 + i);
+
+    let mut insert_at = section_end;
+    // Keep a blank line before the next section, if there was one.
+    while insert_at > general + 1 && lines[insert_at - 1].trim().is_empty() {
+        insert_at -= 1;
+    }
+    for (key, value) in values {
+        let line = format!("{key}={}", escape_ini(value));
+        let existing = lines[general + 1..insert_at]
+            .iter()
+            .position(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == *key));
+        match existing {
+            Some(i) => lines[general + 1 + i] = line,
+            None => {
+                lines.insert(insert_at, line);
+                insert_at += 1;
+            }
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Escapes a value like `QSettings`: quotes when needed, backslash escapes, and `\xHHHH` for
+/// characters outside printable ASCII.
+fn escape_ini(value: &str) -> String {
+    let needs_quotes = value.is_empty()
+        || value.starts_with(' ')
+        || value.ends_with(' ')
+        || value.contains([';', ',', '=', '"']);
+    let mut out = String::new();
+    if needs_quotes {
+        out.push('"');
+    }
+    // After a `\x` escape, a hex digit would be read as part of it: escape it too.
+    let mut after_hex_escape = false;
+    for c in value.chars() {
+        let escape_hex = after_hex_escape && c.is_ascii_hexdigit();
+        after_hex_escape = false;
+        match c {
+            c if escape_hex => {
+                let _ = write!(out, "\\x{:04x}", u32::from(c));
+                after_hex_escape = true;
+            }
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            ' '..='~' => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\x{unit:04x}");
+                }
+                after_hex_escape = true;
+            }
+        }
+    }
+    if needs_quotes {
+        out.push('"');
     }
     out
 }
@@ -368,6 +609,97 @@ mod tests {
             settings.current_fan_profile(),
             (DEFAULT_FAN_PROFILE, &FanCurve::default())
         );
+    }
+
+    #[test]
+    fn ini_escaping_round_trips() {
+        for value in [
+            "default",
+            "quiet & cool",
+            "a, b; c=d",
+            " padded ",
+            "",
+            "caf\u{e9}1",
+            r#"back\slash "quote""#,
+            "\u{1f600} fan",
+        ] {
+            assert_eq!(unescape_ini(&escape_ini(value)), value, "{value:?}");
+        }
+        assert_eq!(escape_ini("default"), "default");
+        assert_eq!(escape_ini("caf\u{e9}1"), r"caf\x00e9\x0031");
+    }
+
+    #[test]
+    fn ini_update_keeps_other_lines() {
+        let ini = "[General]\nb=1\nfanProfileName=old\n\n[Other]\nfanProfileName=keep\n";
+        assert_eq!(
+            set_ini_values(ini, &[("fanProfileName", "new"), ("added", "x")]),
+            "[General]\nb=1\nfanProfileName=new\nadded=x\n\n[Other]\nfanProfileName=keep\n"
+        );
+        assert_eq!(set_ini_values("", &[("a", "1")]), "[General]\na=1\n");
+    }
+
+    #[test]
+    fn fan_profiles_are_replaced_in_place() {
+        let mut profiles = BTreeMap::new();
+        profiles.insert("a<b".to_owned(), curve(&[(40, 20), (80, 100)]));
+        let out = replace_fan_profiles(AUX_STUFF, &profiles);
+
+        // Everything outside the element is unchanged.
+        let start = AUX_STUFF.find("<FanProfiles>").unwrap();
+        let end = AUX_STUFF.find("</FanProfiles>").unwrap() + "</FanProfiles>".len();
+        assert!(out.starts_with(&AUX_STUFF[..start]));
+        assert!(out.ends_with(&AUX_STUFF[end..]));
+        assert!(out.contains(
+            "    <FanProfiles>\n        <fanProfile name=\"a&lt;b\">\n            \
+             <step temperature=\"40\" speed=\"20\"/>\n"
+        ));
+        assert_eq!(parse_fan_profiles(&out).unwrap(), profiles);
+
+        // Added when missing, and a new document when there is none.
+        let out = replace_fan_profiles("<auxStuff>\n    <Plots/>\n</auxStuff>\n", &profiles);
+        assert!(out.contains("<Plots/>"));
+        assert_eq!(parse_fan_profiles(&out).unwrap(), profiles);
+        for empty in ["", "not xml", "<auxStuff/>"] {
+            assert_eq!(
+                parse_fan_profiles(&replace_fan_profiles(empty, &profiles)).unwrap(),
+                profiles
+            );
+        }
+    }
+
+    #[test]
+    fn save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = ConfigPaths::in_dir(dir.path());
+        std::fs::write(&from.settings, SETTINGS).unwrap();
+        std::fs::write(&from.aux_stuff, AUX_STUFF).unwrap();
+
+        let mut settings = Settings::load(&from);
+        settings
+            .fan_profiles
+            .insert("new".to_owned(), curve(&[(30, 10), (90, 90)]));
+        settings.fan_profile_name = "new".to_owned();
+        settings.temperature_hysteresis_c = 5;
+
+        let to = ConfigPaths::in_dir(&dir.path().join("sub"));
+        settings.save(&from, &to).unwrap();
+        let loaded = Settings::load(&to);
+        assert_eq!(loaded.fan_profiles, settings.fan_profiles);
+        assert_eq!(loaded.fan_profile_name, "new");
+        assert_eq!(loaded.temperature_hysteresis_c, 5);
+        assert_eq!(loaded.update_interval_s, 0.5);
+
+        let ini = std::fs::read_to_string(&to.settings).unwrap();
+        assert!(ini.contains("windowGeometry=@Rect(406 263 960 600)"));
+        let aux = std::fs::read_to_string(&to.aux_stuff).unwrap();
+        assert!(aux.contains("<RPEvents/>") && aux.contains("<Plots/>"));
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path().join("sub"))
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".new"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     #[test]
