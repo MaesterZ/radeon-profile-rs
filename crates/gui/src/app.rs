@@ -5,7 +5,7 @@ use std::time::Duration;
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use radeon_profile_core::history::{Metric, Unit};
-use radeon_profile_core::{Card, Info, Limits, Sysfs};
+use radeon_profile_core::{Card, Info, Limits, Readings, Sysfs};
 
 use crate::fan_tab::{Config, FanTab};
 use crate::info_tab::InfoTab;
@@ -213,9 +213,12 @@ fn values(ui: &mut egui::Ui, model: &Model) {
                 };
                 let unit = metric.unit();
                 ui.label(metric.label());
-                for value in [stats.last, stats.min, stats.max] {
+                let now = now_text(metric, model.history.latest());
+                let min = format_value(stats.min, unit);
+                let max = format_value(stats.max, unit);
+                for text in [now, min, max] {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.monospace(format_value(value, unit));
+                        ui.monospace(text);
                     });
                 }
                 ui.label(unit.symbol());
@@ -296,6 +299,19 @@ fn line_name(metric: Metric) -> &'static str {
     }
 }
 
+/// The current value of `metric`: "off" for the voltage while the graphics engine is powered
+/// off, a dash when the last reading has no value.
+fn now_text(metric: Metric, latest: Option<&Readings>) -> String {
+    match latest {
+        Some(r) => match metric.value(r) {
+            Some(value) => format_value(value, metric.unit()),
+            None if metric == Metric::GpuVoltage && r.gfx_off => "off".to_owned(),
+            None => "–".to_owned(),
+        },
+        None => "–".to_owned(),
+    }
+}
+
 fn format_value(value: f64, unit: Unit) -> String {
     match unit {
         Unit::Celsius | Unit::Watt => format!("{value:.1}"),
@@ -321,5 +337,18 @@ mod tests {
     fn formatting() {
         assert_eq!(format_value(45.04, Unit::Celsius), "45.0");
         assert_eq!(format_value(2815.4, Unit::Megahertz), "2815");
+    }
+
+    #[test]
+    fn now_column() {
+        let off = Readings {
+            gfx_off: true,
+            temp_edge_c: Some(39.0),
+            ..Readings::default()
+        };
+        assert_eq!(now_text(Metric::GpuVoltage, Some(&off)), "off");
+        assert_eq!(now_text(Metric::TempEdge, Some(&off)), "39.0");
+        assert_eq!(now_text(Metric::Power, Some(&off)), "–");
+        assert_eq!(now_text(Metric::GpuVoltage, None), "–");
     }
 }

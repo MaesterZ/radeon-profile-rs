@@ -51,7 +51,9 @@ pub fn readings_line(r: &Readings) -> String {
     if let Some(v) = r.mem_clock_mhz {
         parts.push(format!("MEM {v} MHz"));
     }
-    if let Some(v) = r.gpu_voltage_mv {
+    if r.gfx_off {
+        parts.push("GPU off".to_owned());
+    } else if let Some(v) = r.gpu_voltage_mv {
         parts.push(format!("{v} mV"));
     }
     if let Some(v) = r.gpu_busy_percent {
@@ -363,6 +365,16 @@ mod tests {
              Temperature (edge)            50.0      40.0      45.0      50.0  °C\n\
              2 readings\n"
         );
+    }
+
+    #[test]
+    fn gfx_off_reading() {
+        let r = Readings {
+            gpu_clock_mhz: Some(0),
+            gfx_off: true,
+            ..Readings::default()
+        };
+        assert_eq!(readings_line(&r), "GPU 0 MHz  GPU off");
     }
 
     #[test]
