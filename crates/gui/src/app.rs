@@ -1,4 +1,4 @@
-//! The main window: card details, then the Monitor, Fan, Power, Info and Launch tabs.
+//! The main window: card details, then the Monitor, Fan, Power, Events, Info and Launch tabs.
 
 use std::time::Duration;
 
@@ -7,6 +7,7 @@ use egui_plot::{Legend, Line, Plot, PlotPoints};
 use radeon_profile_core::history::{Metric, Unit};
 use radeon_profile_core::{Card, Info, Limits, Readings, Sysfs};
 
+use crate::events_tab::EventsTab;
 use crate::fan_tab::{Config, FanTab};
 use crate::info_tab::InfoTab;
 use crate::launch_tab::LaunchTab;
@@ -37,6 +38,7 @@ enum Tab {
     Monitor,
     Fan,
     Power,
+    Events,
     Info,
     Launch,
 }
@@ -49,6 +51,7 @@ pub struct App {
     config: Config,
     fan: FanTab,
     power: PowerTab,
+    events: EventsTab,
     info_tab: InfoTab,
     launch: LaunchTab,
 }
@@ -64,6 +67,7 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
         fan: FanTab::new(&config.settings),
         config,
         power: PowerTab::default(),
+        events: EventsTab::default(),
         info_tab: InfoTab::new(Sysfs::system()),
         launch: LaunchTab::default(),
     };
@@ -91,12 +95,13 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
     .map_err(|err| anyhow::anyhow!("cannot open the window: {err}"))
 }
 
-/// The tab shown first: `RADEON_PROFILE_TAB=fan`, `power`, `info` or `launch` opens another one (handy to
-/// take screenshots without clicking).
+/// The tab shown first: `RADEON_PROFILE_TAB=fan`, `power`, `events`, `info` or `launch` opens
+/// another one (handy to take screenshots without clicking).
 fn initial_tab() -> Tab {
     match std::env::var("RADEON_PROFILE_TAB").as_deref() {
         Ok("fan") => Tab::Fan,
         Ok("power") => Tab::Power,
+        Ok("events") => Tab::Events,
         Ok("info") => Tab::Info,
         Ok("launch") => Tab::Launch,
         _ => Tab::Monitor,
@@ -108,6 +113,8 @@ impl eframe::App for App {
         let shared = self.model.clone();
         let mut guard = model::lock(&shared);
         let model = &mut *guard;
+        // The worker checks the events with the settings of the window.
+        model.events.sync(&self.config.settings);
 
         egui::Panel::top("card").show(ui, |ui| {
             header(ui, model, &self.info);
@@ -115,6 +122,7 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Monitor, "Monitor");
                 ui.selectable_value(&mut self.tab, Tab::Fan, "Fan");
                 ui.selectable_value(&mut self.tab, Tab::Power, "Power");
+                ui.selectable_value(&mut self.tab, Tab::Events, "Events");
                 ui.selectable_value(&mut self.tab, Tab::Info, "Info");
                 ui.selectable_value(&mut self.tab, Tab::Launch, "Launch");
             });
@@ -148,6 +156,11 @@ impl eframe::App for App {
                     );
                 });
             }
+            Tab::Events => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.events.ui(ui, model, &mut self.config);
+                });
+            }
             Tab::Info => {
                 egui::CentralPanel::default().show(ui, |ui| {
                     self.info_tab.ui(ui, &model.card, &self.info);
@@ -172,6 +185,10 @@ fn status(ui: &mut egui::Ui, model: &Model) {
             None => "Daemon: not connected (only needed to change settings)".to_owned(),
         };
         ui.weak(daemon);
+        if let Some(event) = model.events.active() {
+            ui.separator();
+            ui.label(format!("Event active: {event}"));
+        }
     });
 }
 

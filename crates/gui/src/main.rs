@@ -6,6 +6,8 @@
 mod app;
 mod curve_edit;
 mod daemon;
+mod events;
+mod events_tab;
 mod fan_tab;
 mod format;
 mod info_tab;
