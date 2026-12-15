@@ -1,5 +1,28 @@
 # [2026-12-15]
 
+## Events
+
+The window gets an Events tab, as in the C++ version. An event starts when the temperature
+goes above a threshold or when a given binary runs, and changes the power profile, the power
+level or the fan (automatic, a fixed speed, or a fan profile). When its condition ends, the
+power profile, power level and fan are restored to what they were before. Only one event is
+active at a time, the first enabled one by name, and a temperature event ends one degree below
+its threshold so that it does not switch on and off around it. Events are checked at every
+refresh, also when the window is hidden, once "Check events" is ticked; like the other
+settings, changes go through the daemon.
+
+Events are read from and saved to the files of the C++ version (the `RPEvents` element and the
+`eventsTracking` key), in the same format, so both versions share them. Attributes this
+version does not know are written back unchanged.
+
+A few things differ from the C++ version. Running binaries are found by reading `/proc`
+instead of running `pidof`, with the same matching rules (a name or a full path). Only what
+the event changed is restored when it ends. Reverting an event by hand no longer starts it
+again at the next refresh: it waits until its condition has ended. Disabling, renaming or
+removing the active event ends it, and two events can no longer have the same name (the C++
+version kept a copy when an event was renamed). There is no file chooser for the binary yet:
+type its name or path.
+
 ## Launch profiles
 
 The window gets a Launch tab, the "Exec" tab of the C++ version: profiles that start a program

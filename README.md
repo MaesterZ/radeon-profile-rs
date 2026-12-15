@@ -9,8 +9,8 @@ repository.
 
 > **Status: early development.** The window monitors the card and controls the fan (automatic,
 > fixed speed, or a curve with an editor), the power level, the power profile and the power
-> cap, through the daemon, and starts programs from launch profiles. Events and overclocking
-> are not there yet.
+> cap, through the daemon, runs events, and starts programs from launch profiles. Overclocking
+> is not there yet.
 
 # Goals
 
