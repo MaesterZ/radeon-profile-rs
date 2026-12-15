@@ -1,4 +1,4 @@
-//! The main window: card details, then the Monitor, Fan, Power and Info tabs.
+//! The main window: card details, then the Monitor, Fan, Power, Info and Launch tabs.
 
 use std::time::Duration;
 
@@ -9,6 +9,7 @@ use radeon_profile_core::{Card, Info, Limits, Readings, Sysfs};
 
 use crate::fan_tab::{Config, FanTab};
 use crate::info_tab::InfoTab;
+use crate::launch_tab::LaunchTab;
 use crate::model::{self, Model, SharedModel};
 use crate::power_tab::PowerTab;
 
@@ -37,6 +38,7 @@ enum Tab {
     Fan,
     Power,
     Info,
+    Launch,
 }
 
 pub struct App {
@@ -48,6 +50,7 @@ pub struct App {
     fan: FanTab,
     power: PowerTab,
     info_tab: InfoTab,
+    launch: LaunchTab,
 }
 
 /// Opens the window and runs until it is closed.
@@ -62,6 +65,7 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
         config,
         power: PowerTab::default(),
         info_tab: InfoTab::new(Sysfs::system()),
+        launch: LaunchTab::default(),
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Radeon Profile")
@@ -87,13 +91,14 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
     .map_err(|err| anyhow::anyhow!("cannot open the window: {err}"))
 }
 
-/// The tab shown first: `RADEON_PROFILE_TAB=fan`, `power` or `info` opens another one (handy to
+/// The tab shown first: `RADEON_PROFILE_TAB=fan`, `power`, `info` or `launch` opens another one (handy to
 /// take screenshots without clicking).
 fn initial_tab() -> Tab {
     match std::env::var("RADEON_PROFILE_TAB").as_deref() {
         Ok("fan") => Tab::Fan,
         Ok("power") => Tab::Power,
         Ok("info") => Tab::Info,
+        Ok("launch") => Tab::Launch,
         _ => Tab::Monitor,
     }
 }
@@ -111,6 +116,7 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Fan, "Fan");
                 ui.selectable_value(&mut self.tab, Tab::Power, "Power");
                 ui.selectable_value(&mut self.tab, Tab::Info, "Info");
+                ui.selectable_value(&mut self.tab, Tab::Launch, "Launch");
             });
             ui.add_space(2.0);
         });
@@ -147,7 +153,14 @@ impl eframe::App for App {
                     self.info_tab.ui(ui, &model.card, &self.info);
                 });
             }
+            Tab::Launch => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.launch.ui(ui, &shared, &mut self.config);
+                });
+            }
         }
+        self.launch.handle_close(ui.ctx());
+        self.launch.quit_question(ui.ctx());
     }
 }
 

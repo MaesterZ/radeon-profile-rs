@@ -14,6 +14,7 @@ anyhow = "1"
 eframe = "0.38"
 egui_plot = "0.39"
 env_logger = { version = "0.11", default-features = false }
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 log = "0.4"
 roxmltree = "0.21"
 tempfile = "3"

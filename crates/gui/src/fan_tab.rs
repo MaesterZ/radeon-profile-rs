@@ -19,7 +19,7 @@ pub struct Config {
 }
 
 impl Config {
-    fn save(&mut self) -> Result<(), String> {
+    pub fn save(&mut self) -> Result<(), String> {
         let (Some(from), Some(to)) = (&self.read_from, &self.write_to) else {
             return Err("no configuration directory (HOME is not set)".to_owned());
         };

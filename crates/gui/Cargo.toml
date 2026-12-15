@@ -12,10 +12,12 @@ anyhow.workspace = true
 eframe.workspace = true
 egui_plot.workspace = true
 env_logger.workspace = true
+jiff.workspace = true
 log.workspace = true
 
 [dev-dependencies]
 radeon-profile-core = { workspace = true, features = ["settings", "test-support"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

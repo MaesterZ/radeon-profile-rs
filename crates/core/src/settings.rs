@@ -6,8 +6,8 @@
 //! are read when the new settings file does not exist.
 //!
 //! Missing or malformed files and entries fall back to the C++ defaults, with a warning in the
-//! log. Saving ([`Settings::save`]) changes only what this crate knows: the fan profiles element
-//! of the XML file and a few keys of the INI file. Events, plots and every other key are kept as
+//! log. Saving ([`Settings::save`]) changes only what this crate knows: the fan profiles and
+//! launch profiles elements of the XML file and a few keys of the INI file. Events, plots and every other key are kept as
 //! they are, so the C++ version keeps working with the same files.
 
 use std::collections::BTreeMap;
@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::fan::{FanCurve, FanPoint};
+use crate::launch::{self, LaunchProfile};
 
 const SETTINGS_FILE: &str = "radeon-profile-settings";
 const AUX_STUFF_FILE: &str = "radeon-profile-auxstuff";
@@ -96,6 +97,14 @@ pub struct Settings {
     pub temperature_hysteresis_c: u32,
     /// Refresh interval in seconds (`updateInterval`).
     pub update_interval_s: f64,
+    /// Launch profiles, in the order of the list (`<execProfile>`).
+    pub launch_profiles: Vec<LaunchProfile>,
+    /// Launch programs with the environment of the GUI, plus the variables of the profile;
+    /// otherwise with the variables of the profile only (`appendSysEnv`).
+    pub launch_with_system_env: bool,
+    /// What double-clicking a launch profile does: run it (after asking) or edit it
+    /// (`execDbcAction`).
+    pub launch_double_click_edits: bool,
 }
 
 impl Default for Settings {
@@ -105,6 +114,9 @@ impl Default for Settings {
             fan_profile_name: DEFAULT_FAN_PROFILE.to_owned(),
             temperature_hysteresis_c: 0,
             update_interval_s: 1.0,
+            launch_profiles: Vec::new(),
+            launch_with_system_env: true,
+            launch_double_click_edits: false,
         }
     }
 }
@@ -123,6 +135,9 @@ impl Settings {
                 Ok(profiles) if !profiles.is_empty() => settings.fan_profiles = profiles,
                 Ok(_) => {}
                 Err(err) => log::warn!("{}: {err}", paths.aux_stuff.display()),
+            }
+            if let Ok(profiles) = launch::xml::parse(&text) {
+                settings.launch_profiles = profiles;
             }
         }
 
@@ -148,9 +163,10 @@ impl Settings {
         }
 
         let aux = read_file(&from.aux_stuff).unwrap_or_default();
+        let aux = replace_fan_profiles(&aux, &self.fan_profiles);
         write_atomically(
             &to.aux_stuff,
-            &replace_fan_profiles(&aux, &self.fan_profiles),
+            &launch::xml::replace(&aux, &self.launch_profiles),
         )?;
 
         let ini = read_file(&from.settings).unwrap_or_default();
@@ -161,6 +177,22 @@ impl Settings {
                 (
                     "temperatureHysteresis",
                     &self.temperature_hysteresis_c.to_string(),
+                ),
+                (
+                    "appendSysEnv",
+                    if self.launch_with_system_env {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                ),
+                (
+                    "execDbcAction",
+                    if self.launch_double_click_edits {
+                        "1"
+                    } else {
+                        "0"
+                    },
                 ),
             ],
         );
@@ -178,6 +210,18 @@ impl Settings {
                 Ok(h) if h <= MAX_HYSTERESIS_C => self.temperature_hysteresis_c = h,
                 _ => log::warn!("ignoring temperatureHysteresis={value:?}"),
             }
+        }
+        match get("appendSysEnv") {
+            Some("true") => self.launch_with_system_env = true,
+            Some("false") => self.launch_with_system_env = false,
+            Some(value) => log::warn!("ignoring appendSysEnv={value:?}"),
+            None => {}
+        }
+        match get("execDbcAction") {
+            Some("0") => self.launch_double_click_edits = false,
+            Some("1") => self.launch_double_click_edits = true,
+            Some(value) => log::warn!("ignoring execDbcAction={value:?}"),
+            None => {}
         }
         if let Some(value) = get("updateInterval") {
             match value.parse::<f64>() {
@@ -681,6 +725,16 @@ mod tests {
             .insert("new".to_owned(), curve(&[(30, 10), (90, 90)]));
         settings.fan_profile_name = "new".to_owned();
         settings.temperature_hysteresis_c = 5;
+        settings.launch_profiles.push(LaunchProfile {
+            name: "gears".to_owned(),
+            binary: "/usr/bin/glxgears".to_owned(),
+            arguments: "-info".to_owned(),
+            env: vec![launch::EnvVar::new("vblank_mode", "0")],
+            log_file: String::new(),
+            log_file_append_date: true,
+        });
+        settings.launch_with_system_env = false;
+        settings.launch_double_click_edits = true;
 
         let to = ConfigPaths::in_dir(&dir.path().join("sub"));
         settings.save(&from, &to).unwrap();
@@ -689,6 +743,9 @@ mod tests {
         assert_eq!(loaded.fan_profile_name, "new");
         assert_eq!(loaded.temperature_hysteresis_c, 5);
         assert_eq!(loaded.update_interval_s, 0.5);
+        assert_eq!(loaded.launch_profiles, settings.launch_profiles);
+        assert!(!loaded.launch_with_system_env);
+        assert!(loaded.launch_double_click_edits);
 
         let ini = std::fs::read_to_string(&to.settings).unwrap();
         assert!(ini.contains("windowGeometry=@Rect(406 263 960 600)"));

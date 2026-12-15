@@ -1,5 +1,28 @@
 # [2026-12-15]
 
+## Launch profiles
+
+The window gets a Launch tab, the "Exec" tab of the C++ version: profiles that start a program
+with its arguments and a set of environment variables, such as `GALLIUM_HUD=fps` or
+`vblank_mode=0`. The editor lists the environment variables the C++ version knows, by group,
+with their possible values, and any other variable can be added by hand. Profiles are read from
+and saved to the files of the C++ version, so existing profiles carry over and both versions
+keep reading them, along with the "append system environment" and double-click options.
+
+Programs are started directly, as the user running the window: no shell and no daemon. The
+arguments are split the way the C++ version split them (double quotes group words), so `$`,
+`*` or `;` reach the program as they are. Their output is shown in the tab, can be saved to
+`~/.local/share/radeon-profile/`, and a running program can be stopped. When the profile has a
+GPU log file, the clocks, voltage and temperature are written to it at every refresh while the
+program runs, in the format of the C++ version; a name without a directory goes to the same
+data directory. Closing the window while programs still run asks before stopping them.
+
+A few things work differently from the C++ version. Editing a profile and changing its name
+renames it instead of adding a copy, and two profiles can no longer have the same name.
+Environment values with spaces are quoted, so they reach the program whole. A program given by
+name is looked up in `PATH`, not only in `/usr/bin`. The GPU log is written line by line
+instead of when the program exits, so it survives a crash.
+
 ## GPU voltage while the graphics engine is off
 
 Recent cards (such as the RX 6500 XT) power off their graphics engine between frames when
