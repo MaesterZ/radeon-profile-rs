@@ -788,6 +788,44 @@ mod tests {
     }
 
     #[test]
+    fn launch_profiles_and_events_are_saved_together() {
+        use crate::events::{Event, Trigger};
+        use crate::launch::EnvVar;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ConfigPaths::in_dir(dir.path());
+        std::fs::write(&paths.aux_stuff, AUX_STUFF).unwrap();
+
+        let mut settings = Settings::load(&paths);
+        settings.launch_profiles.push(LaunchProfile {
+            name: "hud".to_owned(),
+            binary: "/usr/bin/glxgears".to_owned(),
+            env: vec![EnvVar::new("GALLIUM_HUD", "fps")],
+            ..LaunchProfile::default()
+        });
+        settings.events.insert(
+            "gears".to_owned(),
+            Event {
+                trigger: Trigger::Binary,
+                binary: "glxgears".to_owned(),
+                ..Event::default()
+            },
+        );
+        settings.save(&paths, &paths).unwrap();
+        // Saving twice must not add a second copy of either element.
+        Settings::load(&paths).save(&paths, &paths).unwrap();
+
+        let aux = std::fs::read_to_string(&paths.aux_stuff).unwrap();
+        for element in ["<ExecProfiles>", "<RPEvents>", "<FanProfiles>", "<Plots/>"] {
+            assert_eq!(aux.matches(element).count(), 1, "{element} in {aux}");
+        }
+        let loaded = Settings::load(&paths);
+        assert_eq!(loaded.launch_profiles, settings.launch_profiles);
+        assert_eq!(loaded.events, settings.events);
+        assert_eq!(loaded.fan_profiles, settings.fan_profiles);
+    }
+
+    #[test]
     fn events_are_saved_in_place() {
         use crate::PowerLevel;
         use crate::events::{Event, FanAction, Trigger};
@@ -818,7 +856,11 @@ mod tests {
         assert!(aux.starts_with(
             "<?xml version=\"1.0\"?>\n<auxStuff>\n    <RPEvents>\n        <rpevent name=\"game\""
         ));
-        assert!(aux.contains("    </RPEvents>\n    <FanProfiles>"));
+        // The order of the C++ version: events, launch profiles, fan profiles.
+        let events = aux.find("</RPEvents>").unwrap();
+        let launch = aux.find("<ExecProfiles").unwrap();
+        let fans = aux.find("<FanProfiles>").unwrap();
+        assert!(events < launch && launch < fans, "{aux}");
         assert!(aux.contains("<Plots/>"));
         let loaded = Settings::load(&paths);
         assert_eq!(loaded.events, settings.events);
