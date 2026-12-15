@@ -6,9 +6,9 @@
 //! are read when the new settings file does not exist.
 //!
 //! Missing or malformed files and entries fall back to the C++ defaults, with a warning in the
-//! log. Saving ([`Settings::save`]) changes only what this crate knows: the fan profiles and
-//! launch profiles elements of the XML file and a few keys of the INI file. Events, plots and every other key are kept as
-//! they are, so the C++ version keeps working with the same files.
+//! log. Saving ([`Settings::save`]) changes only what this crate knows: the fan profiles,
+//! launch profiles and events elements of the XML file and a few keys of the INI file. Plots and
+//! every other key are kept as they are, so the C++ version keeps working with the same files.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -16,8 +16,11 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::events::Events;
 use crate::fan::{FanCurve, FanPoint};
 use crate::launch::{self, LaunchProfile};
+
+mod events_xml;
 
 const SETTINGS_FILE: &str = "radeon-profile-settings";
 const AUX_STUFF_FILE: &str = "radeon-profile-auxstuff";
@@ -105,6 +108,10 @@ pub struct Settings {
     /// What double-clicking a launch profile does: run it (after asking) or edit it
     /// (`execDbcAction`).
     pub launch_double_click_edits: bool,
+    /// Events by name (`<RPEvents>`).
+    pub events: Events,
+    /// Whether events are checked (`eventsTracking`).
+    pub events_tracking: bool,
 }
 
 impl Default for Settings {
@@ -117,6 +124,8 @@ impl Default for Settings {
             launch_profiles: Vec::new(),
             launch_with_system_env: true,
             launch_double_click_edits: false,
+            events: Events::new(),
+            events_tracking: false,
         }
     }
 }
@@ -139,6 +148,9 @@ impl Settings {
             if let Ok(profiles) = launch::xml::parse(&text) {
                 settings.launch_profiles = profiles;
             }
+            if let Ok(events) = events_xml::parse_events(&text) {
+                settings.events = events;
+            }
         }
 
         settings
@@ -154,7 +166,7 @@ impl Settings {
             .unwrap_or((DEFAULT_FAN_PROFILE, &DEFAULT_CURVE))
     }
 
-    /// Saves the fan profiles, the selected profile and the hysteresis to `to`, keeping
+    /// Saves the fan profiles, the selected profile, the hysteresis and the events to `to`, keeping
     /// everything else of the files in `from` (normally the same paths, or the legacy files the
     /// settings were read from).
     pub fn save(&self, from: &ConfigPaths, to: &ConfigPaths) -> Result<()> {
@@ -164,10 +176,11 @@ impl Settings {
 
         let aux = read_file(&from.aux_stuff).unwrap_or_default();
         let aux = replace_fan_profiles(&aux, &self.fan_profiles);
-        write_atomically(
-            &to.aux_stuff,
-            &launch::xml::replace(&aux, &self.launch_profiles),
-        )?;
+        let aux = launch::xml::replace(&aux, &self.launch_profiles);
+        let aux = replace_element(&aux, "RPEvents", |indent| {
+            events_xml::events_xml(&self.events, indent)
+        });
+        write_atomically(&to.aux_stuff, &aux)?;
 
         let ini = read_file(&from.settings).unwrap_or_default();
         let ini = set_ini_values(
@@ -194,6 +207,7 @@ impl Settings {
                         "0"
                     },
                 ),
+                ("eventsTracking", bool_ini(self.events_tracking)),
             ],
         );
         write_atomically(&to.settings, &ini)
@@ -222,6 +236,9 @@ impl Settings {
             Some("1") => self.launch_double_click_edits = true,
             Some(value) => log::warn!("ignoring execDbcAction={value:?}"),
             None => {}
+        }
+        if let Some(value) = get("eventsTracking") {
+            self.events_tracking = value == "true";
         }
         if let Some(value) = get("updateInterval") {
             match value.parse::<f64>() {
@@ -373,13 +390,27 @@ fn escape_xml(text: &str) -> String {
     out
 }
 
+/// `QSettings` writes booleans as words.
+fn bool_ini(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
 /// Replaces the `<FanProfiles>` element of an auxstuff document, keeping the rest byte for
 /// byte. Adds it when missing; starts a new document when `xml` is empty or malformed.
 fn replace_fan_profiles(xml: &str, profiles: &BTreeMap<String, FanCurve>) -> String {
+    replace_element(xml, "FanProfiles", |indent| {
+        fan_profiles_xml(profiles, indent)
+    })
+}
+
+/// Replaces the child element `tag` of the root of an auxstuff document with `render(indent)`,
+/// keeping the rest byte for byte. Adds it when missing; starts a new document when `xml` is
+/// empty or malformed.
+fn replace_element(xml: &str, tag: &str, render: impl Fn(&str) -> String) -> String {
     let fresh = || {
         format!(
             "<?xml version=\"1.0\"?>\n<auxStuff>\n    {}\n</auxStuff>\n",
-            fan_profiles_xml(profiles, "    ")
+            render("    ")
         )
     };
     let doc = match roxmltree::Document::parse(xml) {
@@ -393,25 +424,22 @@ fn replace_fan_profiles(xml: &str, profiles: &BTreeMap<String, FanCurve>) -> Str
     };
     let root = doc.root_element();
 
-    if let Some(node) = root.children().find(|n| n.has_tag_name("FanProfiles")) {
+    if let Some(node) = root.children().find(|n| n.has_tag_name(tag)) {
         let range = node.range();
         let indent = line_indent(xml, range.start);
         return format!(
             "{}{}{}",
             &xml[..range.start],
-            fan_profiles_xml(profiles, indent),
+            render(indent),
             &xml[range.end..]
         );
     }
 
-    // No FanProfiles element: insert it before the closing tag of the root.
+    // No such element: insert it before the closing tag of the root.
     match xml[..root.range().end].rfind("</") {
-        Some(close) if root.has_children() => format!(
-            "{}    {}\n{}",
-            &xml[..close],
-            fan_profiles_xml(profiles, "    "),
-            &xml[close..]
-        ),
+        Some(close) if root.has_children() => {
+            format!("{}    {}\n{}", &xml[..close], render("    "), &xml[close..])
+        }
         _ => fresh(),
     }
 }
@@ -757,6 +785,62 @@ mod tests {
             .filter(|name| name.ends_with(".new"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn events_are_saved_in_place() {
+        use crate::PowerLevel;
+        use crate::events::{Event, FanAction, Trigger};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ConfigPaths::in_dir(dir.path());
+        std::fs::write(&paths.settings, "[General]\neventsTracking=true\n").unwrap();
+        std::fs::write(&paths.aux_stuff, AUX_STUFF).unwrap();
+
+        let mut settings = Settings::load(&paths);
+        assert!(settings.events_tracking);
+        assert!(settings.events.is_empty());
+        settings.events.insert(
+            "game".to_owned(),
+            Event {
+                trigger: Trigger::Binary,
+                binary: "game.x86_64".to_owned(),
+                power_level: Some(PowerLevel::High),
+                fan: FanAction::Fixed,
+                fan_percent: 70,
+                ..Event::default()
+            },
+        );
+        settings.events_tracking = false;
+        settings.save(&paths, &paths).unwrap();
+
+        let aux = std::fs::read_to_string(&paths.aux_stuff).unwrap();
+        assert!(aux.starts_with(
+            "<?xml version=\"1.0\"?>\n<auxStuff>\n    <RPEvents>\n        <rpevent name=\"game\""
+        ));
+        assert!(aux.contains("    </RPEvents>\n    <FanProfiles>"));
+        assert!(aux.contains("<Plots/>"));
+        let loaded = Settings::load(&paths);
+        assert_eq!(loaded.events, settings.events);
+        assert!(!loaded.events_tracking);
+        assert_eq!(loaded.fan_profiles, settings.fan_profiles);
+
+        // Removing every event leaves an empty element, as the C++ version writes it.
+        settings.events.clear();
+        settings.save(&paths, &paths).unwrap();
+        let aux = std::fs::read_to_string(&paths.aux_stuff).unwrap();
+        assert!(aux.contains("\n    <RPEvents/>\n"));
+
+        // A file without the element gets one.
+        let out = replace_element(
+            "<auxStuff>\n    <Plots/>\n</auxStuff>\n",
+            "RPEvents",
+            |_| "<RPEvents/>".to_owned(),
+        );
+        assert_eq!(
+            out,
+            "<auxStuff>\n    <Plots/>\n    <RPEvents/>\n</auxStuff>\n"
+        );
     }
 
     #[test]
