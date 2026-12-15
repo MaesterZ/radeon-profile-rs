@@ -15,12 +15,14 @@ use radeon_profile_core::{Card, FanMode, Readings};
 use radeon_profile_protocol::Request;
 
 use crate::daemon::Daemon;
+use crate::events::EventControl;
 
 pub struct Model {
     pub card: Card,
     pub history: History,
     pub daemon: Daemon,
     pub fan: FanControl,
+    pub events: EventControl,
 }
 
 pub type SharedModel = Arc<Mutex<Model>>;
@@ -32,12 +34,16 @@ impl Model {
             history: History::default(),
             daemon: Daemon::default(),
             fan: FanControl::default(),
+            events: EventControl::default(),
         }))
     }
 
-    /// One update: read the card, apply the fan mode, keep the daemon connection alive.
+    /// One update: read the card, check the events, apply the fan mode, keep the daemon
+    /// connection alive.
     pub fn update(&mut self) {
         let readings = self.card.read();
+        self.events
+            .tick(&self.card, &readings, &mut self.fan, &mut self.daemon);
         self.fan.tick(&self.card, &readings, &mut self.daemon);
         // A failed ping drops the connection; the fan control sees it at the next update.
         let _ = self.daemon.keep_alive();
