@@ -15,6 +15,7 @@ mod display;
 mod error;
 pub mod fan;
 pub mod history;
+pub mod launch;
 mod power;
 mod readings;
 #[cfg(feature = "settings")]
