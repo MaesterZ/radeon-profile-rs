@@ -89,7 +89,7 @@ impl Process {
         // Login shells start with `-`.
         let argv0 = self.argv0.strip_prefix('-').unwrap_or(&self.argv0);
         if argv0.is_empty() {
-            return self.exe.is_none() && self.comm == binary;
+            return self.comm == binary;
         }
         if binary == argv0 || base == argv0 || binary == basename(argv0) {
             return true;
