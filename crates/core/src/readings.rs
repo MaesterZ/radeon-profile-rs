@@ -9,12 +9,22 @@ use crate::sysfs::{read_parsed, read_string};
 /// The highest `temp<N>_input` index that is looked at.
 const MAX_TEMP_SENSORS: u32 = 8;
 
+/// Below this, `in0_input` is not a real core voltage: the graphics engine is powered off.
+///
+/// With GFXOFF, the GPU cuts the power of its graphics engine between frames, and the sensor
+/// then reads a few millivolts (6 mV on an RX 6500 XT). A running engine never needs less than
+/// a few hundred millivolts.
+pub const GFX_OFF_MAX_MV: u32 = 100;
+
 /// A snapshot of the values that change while the GPU runs. `None` means not available.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Readings {
     pub gpu_clock_mhz: Option<u32>,
     pub mem_clock_mhz: Option<u32>,
+    /// Core voltage; `None` while the graphics engine is off (see [`Readings::gfx_off`]).
     pub gpu_voltage_mv: Option<u32>,
+    /// The graphics engine was powered off (GFXOFF) when the card was read.
+    pub gfx_off: bool,
     pub temp_edge_c: Option<f32>,
     pub temp_junction_c: Option<f32>,
     pub temp_mem_c: Option<f32>,
@@ -98,7 +108,6 @@ impl Card {
                 .hwmon::<u64>("freq2_input")
                 .map(|hz| (hz / 1_000_000) as u32)
                 .or_else(|| active_mhz(&self.dpm_mclk())),
-            gpu_voltage_mv: self.hwmon("in0_input"),
             fan_rpm: self.hwmon("fan1_input"),
             fan_percent: self.fan_percent(),
             fan_mode: self.fan_mode(),
@@ -117,6 +126,11 @@ impl Card {
             power_level: self.power_level(),
             ..Readings::default()
         };
+
+        match self.hwmon::<u32>("in0_input") {
+            Some(mv) if mv < GFX_OFF_MAX_MV => readings.gfx_off = true,
+            mv => readings.gpu_voltage_mv = mv,
+        }
 
         for index in 1..=MAX_TEMP_SENSORS {
             let Some(value) = self.hwmon::<i64>(&format!("temp{index}_input")) else {
@@ -272,6 +286,7 @@ mod tests {
         assert_eq!(r.gpu_clock_mhz, Some(2815));
         assert_eq!(r.mem_clock_mhz, Some(1124));
         assert_eq!(r.gpu_voltage_mv, Some(1050));
+        assert!(!r.gfx_off);
         assert_eq!(r.temp_edge_c, Some(45.0));
         assert_eq!(r.temp_junction_c, Some(50.0));
         assert_eq!(r.temp_mem_c, Some(48.0));
@@ -312,6 +327,25 @@ mod tests {
         assert_eq!(r.fan_percent, None);
         assert_eq!(r.power_w, Some(15.5));
         assert!(!card.has_fan_control());
+    }
+
+    #[test]
+    fn gfx_off_has_no_voltage() {
+        let fake = FakeCard::new("card1");
+        fake.set_hwmon("in0_input", "6\n");
+        let r = open(&fake).read();
+        assert!(r.gfx_off);
+        assert_eq!(r.gpu_voltage_mv, None);
+
+        fake.set_hwmon("in0_input", "700\n");
+        let r = open(&fake).read();
+        assert!(!r.gfx_off);
+        assert_eq!(r.gpu_voltage_mv, Some(700));
+
+        fake.remove_hwmon("in0_input");
+        let r = open(&fake).read();
+        assert!(!r.gfx_off);
+        assert_eq!(r.gpu_voltage_mv, None);
     }
 
     #[test]

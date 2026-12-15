@@ -1,3 +1,14 @@
+# [2026-12-15]
+
+## GPU voltage while the graphics engine is off
+
+Recent cards (such as the RX 6500 XT) power off their graphics engine between frames when
+idle (GFXOFF). The voltage sensor then reads a few millivolts, so the window showed a minimum
+GPU voltage of 6 mV. A reading below 100 mV is now taken as "engine off": it is left out of the
+minimum, maximum and average, the window shows "off" as the current voltage, and
+`radeon-profile watch` prints "GPU off". The current value in the window now always comes from
+the last reading; it used to repeat the last value that was available.
+
 # [2026-12-14]
 
 ## Info tab and desktop entry
