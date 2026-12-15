@@ -7,9 +7,9 @@ This is a Rust rewrite of [`radeon-profile`](https://github.com/MaesterZ/radeon-
 [`radeon-profile-daemon`](https://github.com/MaesterZ/radeon-profile-daemon), combined in one
 repository.
 
-> **Status: early development.** The daemon and a command-line front-end work. The window
-> shows the card and graphs, but cannot change settings yet: use the command-line front-end
-> for that.
+> **Status: early development.** The window monitors the card and controls the fan (automatic,
+> fixed speed, or a curve with an editor), the power level, the power profile and the power
+> cap, through the daemon. Events, launch profiles and overclocking are not there yet.
 
 # Goals
 
@@ -78,6 +78,11 @@ sudo install -m 755 target/release/radeon-profile-daemon /usr/local/bin/
 sudo install -m 644 dist/radeon-profile-daemon.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now radeon-profile-daemon
+
+# Optional: application menu entry
+sudo install -m 755 target/release/radeon-profile /usr/local/bin/
+sudo install -m 644 dist/radeon-profile.desktop /usr/local/share/applications/
+sudo install -m 644 dist/radeon-profile.png /usr/local/share/icons/hicolor/512x512/apps/
 
 ./target/release/radeon-profile fan fixed 50      # until Ctrl-C
 ./target/release/radeon-profile fan profiles      # saved by the C++ version

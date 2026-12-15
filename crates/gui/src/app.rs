@@ -1,11 +1,16 @@
-//! The main window: card details, current values and graphs.
+//! The main window: card details, then the Monitor, Fan, Power and Info tabs.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints};
-use radeon_profile_core::history::{History, Metric, Unit};
-use radeon_profile_core::{Card, Info};
+use radeon_profile_core::history::{Metric, Unit};
+use radeon_profile_core::{Card, Info, Limits, Sysfs};
+
+use crate::fan_tab::{Config, FanTab};
+use crate::info_tab::InfoTab;
+use crate::model::{self, Model, SharedModel};
+use crate::power_tab::PowerTab;
 
 /// The graphs, each with the metrics it draws. Metrics of one graph share a unit.
 const GRAPHS: [(&str, &[Metric]); 4] = [
@@ -26,179 +31,252 @@ const GRAPHS: [(&str, &[Metric]); 4] = [
     ("Power", &[Metric::Power]),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Monitor,
+    Fan,
+    Power,
+    Info,
+}
+
 pub struct App {
-    card: Card,
+    model: SharedModel,
     info: Info,
-    history: History,
-    interval: Duration,
-    last_read: Option<Instant>,
+    limits: Limits,
+    tab: Tab,
+    config: Config,
+    fan: FanTab,
+    power: PowerTab,
+    info_tab: InfoTab,
 }
 
 /// Opens the window and runs until it is closed.
-pub fn run(card: Card, interval_s: f64) -> anyhow::Result<()> {
+pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
+    let interval = Duration::from_secs_f64(config.settings.update_interval_s);
     let app = App {
         info: card.info(),
-        card,
-        history: History::default(),
-        interval: Duration::from_secs_f64(interval_s),
-        last_read: None,
+        limits: card.limits(),
+        model: Model::new(card),
+        tab: initial_tab(),
+        fan: FanTab::new(&config.settings),
+        config,
+        power: PowerTab::default(),
+        info_tab: InfoTab::new(Sysfs::system()),
     };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Radeon Profile")
+        .with_app_id("radeon-profile")
+        .with_inner_size([1100.0, 760.0])
+        .with_min_inner_size([640.0, 480.0]);
+    match eframe::icon_data::from_png_bytes(include_bytes!("../../../dist/radeon-profile.png")) {
+        Ok(icon) => viewport = viewport.with_icon(icon),
+        Err(err) => log::warn!("cannot load the window icon: {err}"),
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Radeon Profile")
-            .with_app_id("radeon-profile")
-            .with_inner_size([1100.0, 760.0])
-            .with_min_inner_size([640.0, 480.0]),
+        viewport,
         ..Default::default()
     };
-    eframe::run_native("Radeon Profile", options, Box::new(|_cc| Ok(Box::new(app))))
-        .map_err(|err| anyhow::anyhow!("cannot open the window: {err}"))
+    eframe::run_native(
+        "Radeon Profile",
+        options,
+        Box::new(move |cc| {
+            model::spawn_worker(app.model.clone(), interval, cc.egui_ctx.clone());
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|err| anyhow::anyhow!("cannot open the window: {err}"))
+}
+
+/// The tab shown first: `RADEON_PROFILE_TAB=fan`, `power` or `info` opens another one (handy to
+/// take screenshots without clicking).
+fn initial_tab() -> Tab {
+    match std::env::var("RADEON_PROFILE_TAB").as_deref() {
+        Ok("fan") => Tab::Fan,
+        Ok("power") => Tab::Power,
+        Ok("info") => Tab::Info,
+        _ => Tab::Monitor,
+    }
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let now = Instant::now();
-        let due = self
-            .last_read
-            .is_none_or(|last| now.duration_since(last) >= self.interval);
-        if due {
-            self.history.push(self.card.read());
-            self.last_read = Some(now);
-        }
-        let next = self.last_read.map_or(Duration::ZERO, |last| {
-            self.interval.saturating_sub(now.duration_since(last))
-        });
-        ctx.request_repaint_after(next);
-    }
-
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("card").show(ui, |ui| self.header(ui));
-        egui::Panel::left("values")
-            .resizable(true)
-            .default_size(330.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.values(ui));
+        let shared = self.model.clone();
+        let mut guard = model::lock(&shared);
+        let model = &mut *guard;
+
+        egui::Panel::top("card").show(ui, |ui| {
+            header(ui, model, &self.info);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Monitor, "Monitor");
+                ui.selectable_value(&mut self.tab, Tab::Fan, "Fan");
+                ui.selectable_value(&mut self.tab, Tab::Power, "Power");
+                ui.selectable_value(&mut self.tab, Tab::Info, "Info");
             });
-        egui::CentralPanel::default().show(ui, |ui| self.graphs(ui));
+            ui.add_space(2.0);
+        });
+        egui::Panel::bottom("status").show(ui, |ui| status(ui, model));
+
+        match self.tab {
+            Tab::Monitor => {
+                egui::Panel::left("values")
+                    .resizable(true)
+                    .default_size(330.0)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| values(ui, model));
+                    });
+                egui::CentralPanel::default().show(ui, |ui| graphs(ui, model));
+            }
+            Tab::Fan => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.fan.ui(ui, model, &mut self.config);
+                });
+            }
+            Tab::Power => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.power.ui(
+                        ui,
+                        &model.card,
+                        &self.limits,
+                        model.history.latest(),
+                        &mut model.daemon,
+                    );
+                });
+            }
+            Tab::Info => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.info_tab.ui(ui, &model.card, &self.info);
+                });
+            }
+        }
     }
 }
 
-impl App {
-    fn header(&self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(self.card.model().unwrap_or("AMD GPU"));
-            ui.label(self.card.name());
-        });
-        let mut details = Vec::new();
-        if let Some(slot) = self.card.pci_slot() {
-            details.push(format!("PCI {slot}"));
-        }
-        if let Some(total) = self.info.vram_total_mib {
-            let vendor = self
-                .info
-                .vram_vendor
-                .as_ref()
-                .map(|v| format!(" {v}"))
-                .unwrap_or_default();
-            details.push(format!("{total} MiB{vendor} VRAM"));
-        }
-        if let Some(level) = self.card.dpm_pcie().iter().find(|l| l.active) {
-            details.push(format!("PCIe {} x{}", level.speed, level.lanes));
-        }
-        if let Some(vbios) = &self.info.vbios_version {
-            details.push(format!("VBIOS {vbios}"));
-        }
-        if let Some(level) = self.history.latest().and_then(|r| r.power_level) {
-            details.push(format!("power level {level}"));
-        }
-        ui.label(details.join("   ·   "));
-        ui.add_space(4.0);
-    }
+fn status(ui: &mut egui::Ui, model: &Model) {
+    ui.horizontal(|ui| {
+        let daemon = match model.daemon.error() {
+            Some(err) => err.to_owned(),
+            None if model.daemon.is_connected() => "Daemon: connected".to_owned(),
+            None => "Daemon: not connected (only needed to change settings)".to_owned(),
+        };
+        ui.weak(daemon);
+    });
+}
 
-    fn values(&self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        egui::Grid::new("values")
-            .striped(true)
-            .num_columns(5)
-            .spacing([12.0, 4.0])
-            .show(ui, |ui| {
-                ui.strong("");
-                ui.strong("Now");
-                ui.strong("Min");
-                ui.strong("Max");
-                ui.strong("");
+fn header(ui: &mut egui::Ui, model: &Model, info: &Info) {
+    let card = &model.card;
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.heading(card.model().unwrap_or("AMD GPU"));
+        ui.label(card.name());
+    });
+    let mut details = Vec::new();
+    if let Some(slot) = card.pci_slot() {
+        details.push(format!("PCI {slot}"));
+    }
+    if let Some(total) = info.vram_total_mib {
+        let vendor = info
+            .vram_vendor
+            .as_ref()
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default();
+        details.push(format!("{total} MiB{vendor} VRAM"));
+    }
+    if let Some(level) = card.dpm_pcie().iter().find(|l| l.active) {
+        details.push(format!("PCIe {} x{}", level.speed, level.lanes));
+    }
+    if let Some(vbios) = &info.vbios_version {
+        details.push(format!("VBIOS {vbios}"));
+    }
+    if let Some(level) = model.history.latest().and_then(|r| r.power_level) {
+        details.push(format!("power level {level}"));
+    }
+    ui.label(details.join("   ·   "));
+    ui.add_space(4.0);
+}
+
+fn values(ui: &mut egui::Ui, model: &Model) {
+    ui.add_space(4.0);
+    egui::Grid::new("values")
+        .striped(true)
+        .num_columns(5)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.strong("");
+            ui.strong("Now");
+            ui.strong("Min");
+            ui.strong("Max");
+            ui.strong("");
+            ui.end_row();
+            for metric in Metric::ALL {
+                let Some(stats) = model.history.stats(metric) else {
+                    continue;
+                };
+                let unit = metric.unit();
+                ui.label(metric.label());
+                for value in [stats.last, stats.min, stats.max] {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.monospace(format_value(value, unit));
+                    });
+                }
+                ui.label(unit.symbol());
                 ui.end_row();
-                for metric in Metric::ALL {
-                    let Some(stats) = self.history.stats(metric) else {
-                        continue;
-                    };
-                    let unit = metric.unit();
-                    ui.label(metric.label());
-                    for value in [stats.last, stats.min, stats.max] {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.monospace(format_value(value, unit));
-                        });
-                    }
-                    ui.label(unit.symbol());
-                    ui.end_row();
-                }
-            });
+            }
+        });
+}
+
+fn graphs(ui: &mut egui::Ui, model: &Model) {
+    let history = &model.history;
+    let graphs: Vec<_> = GRAPHS
+        .iter()
+        .filter(|(_, metrics)| metrics.iter().any(|&m| history.stats(m).is_some()))
+        .collect();
+    if graphs.is_empty() {
+        ui.label("No values to draw yet.");
+        return;
     }
 
-    fn graphs(&self, ui: &mut egui::Ui) {
-        let graphs: Vec<_> = GRAPHS
-            .iter()
-            .filter(|(_, metrics)| metrics.iter().any(|&m| self.history.stats(m).is_some()))
-            .collect();
-        if graphs.is_empty() {
-            ui.label("No values to draw yet.");
-            return;
+    let spacing = ui.spacing().item_spacing.y;
+    let height =
+        (ui.available_height() - spacing * (graphs.len() as f32 - 1.0)) / graphs.len() as f32;
+    let window = history.window().as_secs_f64();
+    let latest = GRAPHS
+        .iter()
+        .flat_map(|(_, metrics)| metrics.iter())
+        .filter_map(|&m| history.series(m).last().map(|p| p[0]))
+        .fold(0.0, f64::max);
+    let x_range = (latest - window).max(0.0)..=latest.max(10.0);
+    let link = egui::Id::unique("time axis");
+
+    let count = graphs.len();
+    for (index, (title, metrics)) in graphs.into_iter().enumerate() {
+        let unit = metrics[0].unit();
+        let mut plot = Plot::new(*title)
+            // Same axis width everywhere, so the time axes line up.
+            .y_axis_min_width(60.0)
+            .height(height.max(80.0))
+            .legend(Legend::default())
+            .link_axis(link, [true, false])
+            .link_cursor(link, [true, false])
+            .allow_drag(false)
+            .allow_zoom(false)
+            .allow_scroll(false)
+            .y_axis_label(format!("{title} ({unit})"))
+            .include_y(0.0);
+        if unit == Unit::Percent {
+            plot = plot.include_y(100.0);
         }
-
-        let spacing = ui.spacing().item_spacing.y;
-        let height =
-            (ui.available_height() - spacing * (graphs.len() as f32 - 1.0)) / graphs.len() as f32;
-        let window = self.history.window().as_secs_f64();
-        let latest = GRAPHS
-            .iter()
-            .flat_map(|(_, metrics)| metrics.iter())
-            .filter_map(|&m| self.history.series(m).last().map(|p| p[0]))
-            .fold(0.0, f64::max);
-        let x_range = (latest - window).max(0.0)..=latest.max(10.0);
-        let link = egui::Id::unique("time axis");
-
-        let count = graphs.len();
-        for (index, (title, metrics)) in graphs.into_iter().enumerate() {
-            let unit = metrics[0].unit();
-            let mut plot = Plot::new(*title)
-                // Same axis width everywhere, so the time axes line up.
-                .y_axis_min_width(60.0)
-                .height(height.max(80.0))
-                .legend(Legend::default())
-                .link_axis(link, [true, false])
-                .link_cursor(link, [true, false])
-                .allow_drag(false)
-                .allow_zoom(false)
-                .allow_scroll(false)
-                .y_axis_label(format!("{title} ({unit})"))
-                .include_y(0.0);
-            if unit == Unit::Percent {
-                plot = plot.include_y(100.0);
-            }
-            if index + 1 == count {
-                plot = plot.x_axis_label("Time (s)");
-            }
-            plot.show(ui, |plot_ui| {
-                plot_ui.set_plot_bounds_x(x_range.clone());
-                for &metric in *metrics {
-                    let points = self.history.series(metric);
-                    if !points.is_empty() {
-                        plot_ui.line(Line::new(line_name(metric), PlotPoints::from(points)));
-                    }
+        if index + 1 == count {
+            plot = plot.x_axis_label("Time (s)");
+        }
+        plot.show(ui, |plot_ui| {
+            plot_ui.set_plot_bounds_x(x_range.clone());
+            for &metric in *metrics {
+                let points = history.series(metric);
+                if !points.is_empty() {
+                    plot_ui.line(Line::new(line_name(metric), PlotPoints::from(points)));
                 }
-            });
-        }
+            }
+        });
     }
 }
 

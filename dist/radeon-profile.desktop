@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Radeon Profile
+GenericName=GPU control panel
+Comment=Monitor AMD Radeon GPUs and control their fan and power settings
+Exec=radeon-profile
+Icon=radeon-profile
+Terminal=false
+Type=Application
+Categories=System;Monitor;HardwareSettings;
+StartupNotify=false
+StartupWMClass=radeon-profile
