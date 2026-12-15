@@ -13,10 +13,12 @@ mod card;
 mod control;
 mod display;
 mod error;
+pub mod events;
 pub mod fan;
 pub mod history;
 pub mod launch;
 mod power;
+mod process;
 mod readings;
 #[cfg(feature = "settings")]
 pub mod settings;
@@ -32,5 +34,6 @@ pub use power::{
     DpmLevel, PcieLevel, PowerLevel, PowerProfile, parse_dpm_levels, parse_pcie_levels,
     parse_power_profiles,
 };
+pub use process::{Process, Processes, Procfs};
 pub use readings::{Info, Limits, PcieLink, Readings};
 pub use sysfs::Sysfs;
