@@ -1,18 +1,24 @@
 //! The main window: card details, then the Monitor, Fan, Power, Events, Info and Launch tabs.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use radeon_profile_core::history::{Metric, Unit};
-use radeon_profile_core::{Card, Info, Limits, Readings, Sysfs};
+use radeon_profile_core::{Card, Info, Limits, PowerLevel, Readings, Sysfs};
+use radeon_profile_protocol::Request;
 
 use crate::events_tab::EventsTab;
 use crate::fan_tab::{Config, FanTab};
 use crate::info_tab::InfoTab;
 use crate::launch_tab::LaunchTab;
-use crate::model::{self, Model, SharedModel};
+use crate::model::{self, Model, Repaint, SharedModel};
 use crate::power_tab::PowerTab;
+use crate::tray::{Command, TrayIcon, TrayState};
 
 /// The graphs, each with the metrics it draws. Metrics of one graph share a unit.
 const GRAPHS: [(&str, &[Metric]); 4] = [
@@ -54,15 +60,66 @@ pub struct App {
     events: EventsTab,
     info_tab: InfoTab,
     launch: LaunchTab,
+    /// Commands of the tray menu.
+    commands: Receiver<Command>,
+    tray: Option<Arc<TrayIcon>>,
+    /// The window is closing to the tray rather than quitting.
+    to_tray: bool,
+    /// The window is being hidden in the tray (tray click), whatever the close-to-tray setting.
+    hide_requested: bool,
+    /// Quit was chosen in the tray menu: the next close exits.
+    quit_requested: bool,
+    /// The last error of a tray command, shown in the status bar.
+    message: Option<String>,
 }
 
-/// Opens the window and runs until it is closed.
+/// What to do after a tray command, while the window is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Wait,
+    ShowWindow,
+    Exit,
+}
+
+/// Opens the window and runs until the program quits: closing the window either quits, or, with
+/// "close to tray", keeps the program running in the system tray until the window is opened
+/// again from there. Monitoring, the fan and the events keep running while the window is closed.
 pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
     let interval = Duration::from_secs_f64(config.settings.update_interval_s);
-    let app = App {
-        info: card.info(),
-        limits: card.limits(),
-        model: Model::new(card),
+    let (sender, commands) = mpsc::channel();
+    let repaint = Repaint::default();
+    let info = card.info();
+    let limits = card.limits();
+    let model = Model::new(card);
+
+    let tray = TrayIcon::spawn(
+        TrayState {
+            fan_profile: config.settings.fan_profile_name.clone(),
+            close_to_tray: config.settings.close_to_tray,
+            start_minimized: config.settings.start_minimized,
+            ..TrayState::default()
+        },
+        sender,
+        repaint.clone(),
+    )
+    .map(Arc::new);
+    {
+        let tray = tray.clone();
+        let repaint = repaint.clone();
+        model::spawn_worker(model.clone(), interval, move |model| {
+            repaint.request();
+            if let Some(tray) = &tray {
+                tray.update(|state| state.update_from(model));
+            }
+        });
+    }
+
+    let start_hidden =
+        config.settings.start_minimized && tray.as_ref().is_some_and(|t| t.is_available());
+    let app = Rc::new(RefCell::new(App {
+        info,
+        limits,
+        model,
         tab: initial_tab(),
         fan: FanTab::new(&config.settings),
         config,
@@ -70,7 +127,54 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
         events: EventsTab::default(),
         info_tab: InfoTab::new(Sysfs::system()),
         launch: LaunchTab::default(),
-    };
+        commands,
+        tray,
+        to_tray: false,
+        hide_requested: false,
+        quit_requested: false,
+        message: None,
+    }));
+
+    let mut show = !start_hidden;
+    loop {
+        if show {
+            let use_x11 = {
+                let mut app = app.borrow_mut();
+                app.window_shown(true);
+                app.tray.is_some()
+            };
+            open_window(app.clone(), &repaint, use_x11)?;
+            repaint.set(None);
+            let mut app = app.borrow_mut();
+            app.window_shown(false);
+            if !app.to_tray {
+                break;
+            }
+            log::info!("window closed to the tray");
+        }
+        // The window is closed: wait for the tray menu.
+        let command = app.borrow().commands.recv();
+        let Ok(command) = command else {
+            break;
+        };
+        match app.borrow_mut().handle_command(command, None) {
+            Next::Wait => show = false,
+            Next::ShowWindow => show = true,
+            Next::Exit => break,
+        }
+    }
+    Ok(())
+}
+
+/// Opens a window for `app` and runs until it is closed. eframe keeps its event loop between
+/// calls, so the window can be opened again.
+///
+/// With a tray icon, the window goes through X11 (XWayland on a Wayland desktop): a window closed
+/// to the tray must disappear at once, but eframe destroys a closed window only when its event
+/// loop runs again (at the next opening), and a Wayland window cannot be hidden in the meantime.
+/// On X11 it is hidden before being closed. The event loop is created at the first opening, so
+/// this is decided once.
+fn open_window(app: Rc<RefCell<App>>, repaint: &Repaint, use_x11: bool) -> anyhow::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Radeon Profile")
         .with_app_id("radeon-profile")
@@ -80,19 +184,168 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(err) => log::warn!("cannot load the window icon: {err}"),
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    if use_x11 && std::env::var_os("DISPLAY").is_some() {
+        options.event_loop_builder = Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11 as _;
+            builder.with_x11();
+        }));
+    }
+    let repaint = repaint.clone();
     eframe::run_native(
         "Radeon Profile",
         options,
         Box::new(move |cc| {
-            model::spawn_worker(app.model.clone(), interval, cc.egui_ctx.clone());
-            Ok(Box::new(app))
+            repaint.set(Some(cc.egui_ctx.clone()));
+            Ok(Box::new(Window(app)))
         }),
     )
     .map_err(|err| anyhow::anyhow!("cannot open the window: {err}"))
+}
+
+/// The window's view of the [`App`], which outlives it.
+struct Window(Rc<RefCell<App>>);
+
+impl eframe::App for Window {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        eframe::App::ui(&mut *self.0.borrow_mut(), ui, frame);
+    }
+}
+
+impl App {
+    fn tray_available(&self) -> bool {
+        self.tray.as_ref().is_some_and(|tray| tray.is_available())
+    }
+
+    fn update_tray(&self, change: impl FnOnce(&mut TrayState)) {
+        if let Some(tray) = &self.tray {
+            tray.update(change);
+        }
+    }
+
+    fn window_shown(&mut self, open: bool) {
+        if open {
+            // Decided again at the next close.
+            self.to_tray = false;
+            self.hide_requested = false;
+        }
+        self.update_tray(|state| state.window_open = open);
+    }
+
+    /// Applies a command of the tray menu. `ctx` is the open window, `None` while it is closed.
+    fn handle_command(&mut self, command: Command, ctx: Option<&egui::Context>) -> Next {
+        log::debug!("tray: {command:?}");
+        match command {
+            Command::ToggleWindow => match ctx {
+                Some(ctx) => self.hide_to_tray(ctx),
+                None => return Next::ShowWindow,
+            },
+            Command::ShowWindow => match ctx {
+                Some(ctx) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                None => return Next::ShowWindow,
+            },
+            Command::Fan(mode) => {
+                let mut model = model::lock(&self.model);
+                let model = &mut *model;
+                let config = &self.config;
+                model
+                    .fan
+                    .set_mode(mode, &model.card, &mut model.daemon, || config.controller());
+                self.message = model.fan.message.clone();
+            }
+            Command::PowerLevel(level) => self.set_power_level(level),
+            Command::CloseToTray(on) => {
+                self.config.settings.close_to_tray = on;
+                self.save_settings();
+            }
+            Command::StartMinimized(on) => {
+                self.config.settings.start_minimized = on;
+                self.save_settings();
+            }
+            Command::Quit => {
+                if self.launch.has_running() {
+                    // Ask in the window whether to stop them.
+                    self.launch.ask_quit();
+                    match ctx {
+                        Some(ctx) => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
+                        None => return Next::ShowWindow,
+                    }
+                } else {
+                    self.quit_requested = true;
+                    self.to_tray = false;
+                    match ctx {
+                        Some(ctx) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        None => return Next::Exit,
+                    }
+                }
+            }
+        }
+        Next::Wait
+    }
+
+    fn set_power_level(&mut self, level: PowerLevel) {
+        let mut model = model::lock(&self.model);
+        let model = &mut *model;
+        let request = Request::SetPowerLevel {
+            card: model.card.name().to_owned(),
+            level,
+        };
+        self.message = model
+            .daemon
+            .request(&request)
+            .err()
+            .map(|err| format!("Cannot set the power level: {err}"));
+    }
+
+    fn save_settings(&mut self) {
+        let settings = &self.config.settings;
+        let (close_to_tray, start_minimized) = (settings.close_to_tray, settings.start_minimized);
+        self.update_tray(|state| {
+            state.close_to_tray = close_to_tray;
+            state.start_minimized = start_minimized;
+        });
+        self.message = self
+            .config
+            .save()
+            .err()
+            .map(|err| format!("Cannot save the settings: {err}"));
+    }
+
+    /// Closes the window, keeping the program in the tray. The decision is taken here: a close
+    /// asked by the program itself does not always come back as a close request.
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        if !self.tray_available() {
+            log::warn!("no system tray to hide the window in");
+            return;
+        }
+        self.hide_requested = true;
+        self.to_tray = true;
+        // Hide first: the window is only destroyed when eframe runs again (next opening).
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Decides what closing the window (its close button) does: hide it in the tray, or quit
+    /// (after asking about running programs).
+    ///
+    /// Minimizing to the tray (`minimizeToTray`) is not done: eframe does not report that a window
+    /// was minimized, as it stops drawing it.
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.hide_requested {
+            return;
+        }
+        let quitting = self.quit_requested || self.launch.quit_confirmed();
+        self.to_tray = !quitting && self.tray_available() && self.config.settings.close_to_tray;
+        if !self.to_tray {
+            self.launch.handle_close(ctx);
+        }
+    }
 }
 
 /// The tab shown first: `RADEON_PROFILE_TAB=fan`, `power`, `events`, `info` or `launch` opens
@@ -110,6 +363,18 @@ fn initial_tab() -> Tab {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        while let Ok(command) = self.commands.try_recv() {
+            self.handle_command(command, Some(ui.ctx()));
+        }
+        let fan_profile = &self.config.settings.fan_profile_name;
+        if let Some(tray) = &self.tray {
+            tray.update(|state| {
+                if state.fan_profile != *fan_profile {
+                    state.fan_profile = fan_profile.clone();
+                }
+            });
+        }
+
         let shared = self.model.clone();
         let mut guard = model::lock(&shared);
         let model = &mut *guard;
@@ -128,7 +393,7 @@ impl eframe::App for App {
             });
             ui.add_space(2.0);
         });
-        egui::Panel::bottom("status").show(ui, |ui| status(ui, model));
+        egui::Panel::bottom("status").show(ui, |ui| status(ui, model, self.message.as_deref()));
 
         match self.tab {
             Tab::Monitor => {
@@ -172,12 +437,13 @@ impl eframe::App for App {
                 });
             }
         }
-        self.launch.handle_close(ui.ctx());
+        drop(guard);
+        self.handle_close(ui.ctx());
         self.launch.quit_question(ui.ctx());
     }
 }
 
-fn status(ui: &mut egui::Ui, model: &Model) {
+fn status(ui: &mut egui::Ui, model: &Model, message: Option<&str>) {
     ui.horizontal(|ui| {
         let daemon = match model.daemon.error() {
             Some(err) => err.to_owned(),
@@ -188,6 +454,10 @@ fn status(ui: &mut egui::Ui, model: &Model) {
         if let Some(event) = model.events.active() {
             ui.separator();
             ui.label(format!("Event active: {event}"));
+        }
+        if let Some(message) = message {
+            ui.separator();
+            ui.colored_label(ui.visuals().error_fg_color, message);
         }
     });
 }

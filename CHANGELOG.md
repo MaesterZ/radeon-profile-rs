@@ -1,3 +1,32 @@
+# [2026-12-16]
+
+## System tray icon
+
+The window now has an icon in the system tray (KDE, GNOME with the AppIndicator extension, which
+Ubuntu enables, and other desktops that support StatusNotifierItem). Its tooltip shows the
+temperature, GPU clock and load, fan speed, power and the active event. A left click opens or
+hides the window. The right-click menu switches the fan mode (automatic, fixed speed or the
+selected curve) and the power level (auto, low, high), toggles "Close window to tray" and "Start
+minimized", and quits.
+
+With "Close window to tray", closing the window keeps the program running in the tray:
+monitoring, the fan curve, events and launched programs carry on, and the daemon keeps the fan
+under the program's control. With "Start minimized", the program starts in the tray. Both are
+the `closeToTray` and `startMinimized` keys of the C++ settings, off by default as in the C++
+version. Quitting from the tray while launched programs run asks first, as closing the window
+does.
+
+When the tray icon is shown, the window is drawn through X11 (XWayland on a Wayland desktop).
+The window library destroys a closed window only when the window opens again, and a Wayland
+window cannot be hidden in the meantime, so a window closed to the tray would stay on screen.
+With GNOME's `xwayland-native-scaling`, the window stays sharp with fractional scaling. Without
+a tray, nothing changes: the window uses Wayland and closing it quits.
+
+"Minimize to tray" (`minimizeToTray`) is not supported: the window library does not report that
+a window was minimized. The setting is kept in the file for the C++ version.
+
+The tray uses `ksni`, a pure-Rust implementation over D-Bus, in the GUI only.
+
 # [2026-12-15]
 
 ## Events

@@ -15,6 +15,7 @@ mod launch_run;
 mod launch_tab;
 mod model;
 mod power_tab;
+mod tray;
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};
