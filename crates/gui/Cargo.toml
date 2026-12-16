@@ -11,9 +11,11 @@ radeon-profile-protocol.workspace = true
 anyhow.workspace = true
 eframe.workspace = true
 egui_plot.workspace = true
+ksni.workspace = true
 env_logger.workspace = true
 jiff.workspace = true
 log.workspace = true
+winit.workspace = true
 
 [dev-dependencies]
 radeon-profile-core = { workspace = true, features = ["settings", "test-support"] }

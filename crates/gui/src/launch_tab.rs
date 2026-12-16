@@ -110,6 +110,21 @@ impl LaunchTab {
 
     /// Asks before closing the window while programs started from here still run, and stops
     /// them when the answer is yes (the C++ version asked the same question).
+    /// Whether a program started from this tab still runs.
+    pub fn has_running(&self) -> bool {
+        self.runs.iter().any(Run::is_running)
+    }
+
+    /// Asks whether to stop the running programs and exit (Quit in the tray menu).
+    pub fn ask_quit(&mut self) {
+        self.confirm = Some(Confirm::Quit);
+    }
+
+    /// The user chose "Stop and exit": the next close of the window exits.
+    pub fn quit_confirmed(&self) -> bool {
+        self.quit_confirmed
+    }
+
     pub fn handle_close(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.viewport().close_requested()) || self.quit_confirmed {
             return;

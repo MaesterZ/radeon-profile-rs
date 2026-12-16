@@ -58,15 +58,48 @@ pub fn lock(model: &SharedModel) -> MutexGuard<'_, Model> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Updates the model every `interval` and repaints the window, until the process exits.
-pub fn spawn_worker(model: SharedModel, interval: Duration, ctx: egui::Context) {
+/// The context of the open window, if any, to wake it up from other threads. The window can be
+/// closed (to the tray) and opened again, so the context changes.
+#[derive(Clone, Default)]
+pub struct Repaint(Arc<Mutex<Option<egui::Context>>>);
+
+impl Repaint {
+    pub fn set(&self, ctx: Option<egui::Context>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = ctx;
+    }
+
+    /// Asks the open window, if any, to draw a new frame.
+    pub fn request(&self) {
+        if let Some(ctx) = &*self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Updates the model every `interval`, then calls `after_update` (which repaints the window and
+/// refreshes the tray), until the process exits. Runs whether the window is open or not.
+pub fn spawn_worker(
+    model: SharedModel,
+    interval: Duration,
+    after_update: impl Fn(&Model) + Send + 'static,
+) {
     let spawned = std::thread::Builder::new()
         .name("monitor".to_owned())
         .spawn(move || {
             loop {
                 let start = Instant::now();
-                lock(&model).update();
-                ctx.request_repaint();
+                {
+                    let mut model = lock(&model);
+                    model.update();
+                    after_update(&model);
+                }
                 std::thread::sleep(interval.saturating_sub(start.elapsed()));
             }
         });
