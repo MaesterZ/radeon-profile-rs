@@ -1,5 +1,7 @@
 //! The Info tab: card details, clock levels and connected displays.
 
+use std::time::{Duration, Instant};
+
 use eframe::egui;
 use radeon_profile_core::{
     Card, ClockNow, Connector, ConnectorStatus, DpmLevel, DpmTracker, Info, Sysfs,
@@ -12,6 +14,12 @@ pub struct InfoTab {
     connectors: Option<Vec<Connector>>,
     /// The levels of each clock of [`CLOCKS`], kept between reads so the rows do not jump.
     clocks: [DpmTracker; CLOCKS.len()],
+    /// Where each clock was at the last read; `None` when the card does not list it.
+    now: [Option<ClockNow>; CLOCKS.len()],
+    /// The clocks are read every `interval`, not at every frame: the window redraws on every
+    /// mouse move, and at idle the GPU clock changes several times a second.
+    interval: Duration,
+    last_read: Option<Instant>,
 }
 
 /// Reads the levels of one clock.
@@ -27,12 +35,35 @@ const CLOCKS: [(&str, ReadLevels); 5] = [
 ];
 
 impl InfoTab {
-    pub fn new(sysfs: Sysfs) -> Self {
+    pub fn new(sysfs: Sysfs, interval: Duration) -> Self {
         Self {
             sysfs,
             connectors: None,
             clocks: Default::default(),
+            now: [None; CLOCKS.len()],
+            interval,
+            last_read: None,
         }
+    }
+
+    /// Reads the clock levels when the interval has passed, and asks for a frame when the next
+    /// read is due.
+    fn read_clocks(&mut self, ctx: &egui::Context, card: &Card) {
+        let due = self
+            .last_read
+            .is_none_or(|last| last.elapsed() >= self.interval);
+        if due {
+            for (((_, read), tracker), now) in CLOCKS
+                .iter()
+                .zip(self.clocks.iter_mut())
+                .zip(self.now.iter_mut())
+            {
+                *now = tracker.update(&read(card));
+            }
+            self.last_read = Some(Instant::now());
+        }
+        let since = self.last_read.map_or(Duration::ZERO, |last| last.elapsed());
+        ctx.request_repaint_after(self.interval.saturating_sub(since));
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, card: &Card, info: &Info) {
@@ -43,8 +74,12 @@ impl InfoTab {
 
             ui.add_space(12.0);
             ui.heading("Clock levels");
-            ui.weak("The current level is highlighted.");
-            clock_grid(ui, card, &mut self.clocks);
+            ui.weak(format!(
+                "The current level is highlighted. Read every {} s.",
+                self.interval.as_secs_f64()
+            ));
+            self.read_clocks(ui.ctx(), card);
+            clock_grid(ui, &self.clocks, &self.now);
 
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -108,19 +143,24 @@ fn card_grid(ui: &mut egui::Ui, card: &Card, info: &Info) {
         });
 }
 
-fn clock_grid(ui: &mut egui::Ui, card: &Card, trackers: &mut [DpmTracker; CLOCKS.len()]) {
+fn clock_grid(
+    ui: &mut egui::Ui,
+    trackers: &[DpmTracker; CLOCKS.len()],
+    now: &[Option<ClockNow>; CLOCKS.len()],
+) {
     egui::Grid::new("clock levels")
         .num_columns(3)
         .striped(true)
         .spacing([16.0, 4.0])
         .show(ui, |ui| {
-            for ((name, read), tracker) in CLOCKS.iter().zip(trackers.iter_mut()) {
-                let Some(now) = tracker.update(&read(card)) else {
+            for (((name, _), tracker), now) in CLOCKS.iter().zip(trackers).zip(now) {
+                let Some(now) = *now else {
                     continue;
                 };
                 ui.label(*name);
+                let levels = tracker.levels();
                 ui.horizontal(|ui| {
-                    for (index, mhz) in tracker.levels().into_iter().enumerate() {
+                    for (index, mhz) in levels.iter().enumerate() {
                         let text = format!("{mhz} MHz");
                         if tracker.is_current(index, now) {
                             ui.strong(egui::RichText::new(text).underline());
@@ -129,7 +169,7 @@ fn clock_grid(ui: &mut egui::Ui, card: &Card, trackers: &mut [DpmTracker; CLOCKS
                         }
                     }
                 });
-                ui.weak(now_text(now, &tracker.levels()));
+                ui.weak(now_text(now, &levels));
                 ui.end_row();
             }
         });

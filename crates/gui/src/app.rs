@@ -86,6 +86,7 @@ enum Next {
 /// again from there. Monitoring, the fan and the events keep running while the window is closed.
 pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
     let interval = Duration::from_secs_f64(config.settings.update_interval_s);
+    let clock_levels_interval = Duration::from_secs_f64(config.settings.clock_levels_interval_s);
     let (sender, commands) = mpsc::channel();
     let repaint = Repaint::default();
     let info = card.info();
@@ -125,7 +126,7 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
         config,
         power: PowerTab::default(),
         events: EventsTab::default(),
-        info_tab: InfoTab::new(Sysfs::system()),
+        info_tab: InfoTab::new(Sysfs::system(), clock_levels_interval),
         launch: LaunchTab::default(),
         commands,
         tray,

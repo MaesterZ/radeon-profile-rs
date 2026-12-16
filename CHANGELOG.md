@@ -15,6 +15,11 @@ goes to sleep and then stays. A clock between two levels is not a level: it is s
 "now" column, which also says "asleep". Cards with fixed levels (such as Polaris) still show all
 of theirs: an active level between two others counts once it has also been seen inactive.
 
+The tab used to read the levels at every frame, which means on every mouse move. It now reads
+them every 3 seconds, set by the new `clockLevelsInterval` key of the settings file (in seconds;
+the C++ version ignores it). At idle the GPU still switches between sleep and its lowest level
+several times a second, so the highlight shows one sample per interval.
+
 ## System tray icon
 
 The window now has an icon in the system tray (KDE, GNOME with the AppIndicator extension, which
