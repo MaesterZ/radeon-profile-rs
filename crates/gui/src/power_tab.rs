@@ -69,9 +69,14 @@ impl PowerTab {
                             let enabled = !p.is_custom();
                             let mut response =
                                 ui.add_enabled(enabled, egui::RadioButton::new(p.active, &p.name));
+                            // One tooltip kind per widget: egui gives both the same popup,
+                            // and the enabled one keeps it closed on a disabled widget.
                             if let Some(text) = p.description() {
-                                response =
-                                    response.on_hover_text(text).on_disabled_hover_text(text);
+                                response = if enabled {
+                                    response.on_hover_text(text)
+                                } else {
+                                    response.on_disabled_hover_text(text)
+                                };
                             }
                             if response.clicked() && !p.active {
                                 send(
