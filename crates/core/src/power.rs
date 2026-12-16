@@ -73,6 +73,49 @@ impl PowerProfile {
     pub fn is_custom(&self) -> bool {
         self.name == "CUSTOM"
     }
+
+    /// What the profile does, for the profiles the power management firmware (SMU) of
+    /// amdgpu cards offers. Profiles change how eagerly the firmware raises the clocks, not the
+    /// highest clocks. `None` for a name this version does not know.
+    pub fn description(&self) -> Option<&'static str> {
+        Some(match self.name.as_str() {
+            "BOOTUP_DEFAULT" => {
+                "The firmware's default: a balance between performance and power. Clocks rise \
+                 and fall with the load."
+            }
+            "3D_FULL_SCREEN" => {
+                "For games: clocks rise sooner under load and stay higher, for steadier frame \
+                 rates at the cost of more power and heat. Windows selects it for full-screen \
+                 games."
+            }
+            "WINDOW_3D" => {
+                "For games and 3D programs in a window: like 3D_FULL_SCREEN, tuned for windowed \
+                 use."
+            }
+            "POWER_SAVING" => {
+                "Raises the clocks less eagerly and favours low ones: less power, heat and fan \
+                 noise, lower performance under load."
+            }
+            "VIDEO" => {
+                "For video playback: keeps the clocks low and steady, enough for decoding and \
+                 showing frames on time without boosting."
+            }
+            "VR" => {
+                "For virtual reality: keeps a high minimum GPU clock while the GPU works, so \
+                 that no frame is late. Uses more power."
+            }
+            "COMPUTE" => {
+                "For compute work (OpenCL, ROCm, AI): keeps high minimum GPU and memory clocks \
+                 while the GPU works, for long jobs at a steady speed."
+            }
+            "CUSTOM" => {
+                "Uses tuning values written along with it (minimum clocks, boost, reaction to \
+                 load). Not offered here: this program does not write those values, which is \
+                 close to overclocking."
+            }
+            _ => return None,
+        })
+    }
 }
 
 /// Parses `pp_power_profile_mode`.
@@ -235,6 +278,28 @@ pub fn parse_pcie_levels(text: &str) -> Vec<PcieLevel> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_descriptions() {
+        let profile = |name: &str| PowerProfile {
+            index: 0,
+            name: name.to_owned(),
+            active: false,
+        };
+        for name in [
+            "BOOTUP_DEFAULT",
+            "3D_FULL_SCREEN",
+            "POWER_SAVING",
+            "VIDEO",
+            "VR",
+            "COMPUTE",
+            "CUSTOM",
+            "WINDOW_3D",
+        ] {
+            assert!(profile(name).description().is_some(), "{name}");
+        }
+        assert_eq!(profile("SOMETHING_NEW").description(), None);
+    }
+
     #[test]
     fn dpm_tracker_navi_layouts_are_stable() {
         let mut t = DpmTracker::default();

@@ -67,9 +67,12 @@ impl PowerTab {
                     ui.vertical(|ui| {
                         for p in &profiles {
                             let enabled = !p.is_custom();
-                            let response = ui
-                                .add_enabled(enabled, egui::RadioButton::new(p.active, &p.name))
-                                .on_disabled_hover_text("The CUSTOM profile is not supported");
+                            let mut response =
+                                ui.add_enabled(enabled, egui::RadioButton::new(p.active, &p.name));
+                            if let Some(text) = p.description() {
+                                response =
+                                    response.on_hover_text(text).on_disabled_hover_text(text);
+                            }
                             if response.clicked() && !p.active {
                                 send(
                                     Request::SetPowerProfile {
