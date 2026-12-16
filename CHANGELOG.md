@@ -5,9 +5,9 @@
 In the Power tab, hovering a power profile now explains it: BOOTUP_DEFAULT, 3D_FULL_SCREEN,
 WINDOW_3D (newer cards), POWER_SAVING, VIDEO, VR and COMPUTE. The profiles come from the power
 management firmware of the card (the SMU), through the kernel driver: they change how eagerly the
-firmware raises the clocks, not the highest clocks. CUSTOM stays greyed out, and its tooltip now
-says why: it uses tuning values that must be written along with it, which this program does not
-do.
+firmware raises the clocks, not the highest clocks. CUSTOM stays greyed out, with the tooltip
+"Not available (no overclocking)": it needs tuning values written along with it, which this
+program does not do.
 
 ## Steady clock levels in the Info tab
 

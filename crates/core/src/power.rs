@@ -108,11 +108,7 @@ impl PowerProfile {
                 "For compute work (OpenCL, ROCm, AI): keeps high minimum GPU and memory clocks \
                  while the GPU works, for long jobs at a steady speed."
             }
-            "CUSTOM" => {
-                "Uses tuning values written along with it (minimum clocks, boost, reaction to \
-                 load). Not offered here: this program does not write those values, which is \
-                 close to overclocking."
-            }
+            "CUSTOM" => "Not available (no overclocking)",
             _ => return None,
         })
     }
