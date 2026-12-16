@@ -122,7 +122,7 @@ fn clock_grid(ui: &mut egui::Ui, card: &Card, trackers: &mut [DpmTracker; CLOCKS
                 ui.horizontal(|ui| {
                     for (index, mhz) in tracker.levels().into_iter().enumerate() {
                         let text = format!("{mhz} MHz");
-                        if now == ClockNow::Level(index) {
+                        if tracker.is_current(index, now) {
                             ui.strong(egui::RichText::new(text).underline());
                         } else {
                             ui.label(text);

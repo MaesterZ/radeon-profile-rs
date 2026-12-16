@@ -8,10 +8,12 @@ of levels changes with the state of the card: while the graphics engine sleeps (
 clock it lists the current clock as an extra level. The tab drew the list as read, so the row
 changed several times a second.
 
-The tab now keeps the real levels it has seen: never the sleep level, and a clock between two
-levels only once it has also been seen inactive, so cards with fixed levels (such as Polaris)
-still show all of theirs. A new column says what the clock does now: "asleep", or its current
-frequency.
+The tab now keeps every level it has seen, so the row stays the same: `0 MHz  500 MHz  2975 MHz`
+on an RX 6500 XT, with the current one highlighted, `0 MHz` while the engine sleeps. The sleep
+level is listed by the kernel only while the card sleeps, so it appears the first time the card
+goes to sleep and then stays. A clock between two levels is not a level: it is shown in a new
+"now" column, which also says "asleep". Cards with fixed levels (such as Polaris) still show all
+of theirs: an active level between two others counts once it has also been seen inactive.
 
 ## System tray icon
 
