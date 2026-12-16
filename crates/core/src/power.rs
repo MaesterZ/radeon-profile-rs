@@ -128,6 +128,58 @@ pub fn parse_dpm_levels(text: &str) -> Vec<DpmLevel> {
         .collect()
 }
 
+/// What a clock is doing, from [`DpmTracker::update`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockNow {
+    /// The engine sleeps: the kernel lists an active `S` level (GFXOFF, deep sleep).
+    Sleep,
+    /// At one of the levels, by index in [`DpmTracker::levels`].
+    Level(usize),
+    /// Between two levels. Cards with fine-grained clocks (Navi and later) list the current
+    /// clock as an extra level between the lowest and the highest one.
+    Between(u32),
+}
+
+/// The levels of a clock, stable from one read of `pp_dpm_*` to the next.
+///
+/// The kernel's list changes with the state of the card: on an RX 6500 XT it reads
+/// `S: 0Mhz *, 1: 500Mhz, 2: 2975Mhz` while the engine sleeps, `0: 500Mhz *, 1: 2975Mhz` at the
+/// lowest level, and `0: 500Mhz, 1: 1800Mhz *, 2: 2975Mhz` in between. The tracker keeps the real
+/// levels seen so far: never the sleep entry, and an active entry between two others only once
+/// it has also been seen inactive (cards with fixed levels, such as Polaris, list them all).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DpmTracker {
+    levels: std::collections::BTreeSet<u32>,
+}
+
+impl DpmTracker {
+    /// The levels known so far, in MHz, lowest first.
+    pub fn levels(&self) -> Vec<u32> {
+        self.levels.iter().copied().collect()
+    }
+
+    /// Learns from one read of the list and tells where the clock is. `None` when the list is
+    /// empty or has no active entry.
+    pub fn update(&mut self, read: &[DpmLevel]) -> Option<ClockNow> {
+        let sleeping = read.iter().any(|l| l.label == "S" && l.active);
+        let levels: Vec<&DpmLevel> = read.iter().filter(|l| l.label != "S").collect();
+        let last = levels.len().saturating_sub(1);
+        for (index, level) in levels.iter().enumerate() {
+            if !level.active || index == 0 || index == last {
+                self.levels.insert(level.mhz);
+            }
+        }
+        if sleeping {
+            return Some(ClockNow::Sleep);
+        }
+        let active = levels.iter().find(|l| l.active)?.mhz;
+        Some(match self.levels.iter().position(|&mhz| mhz == active) {
+            Some(index) => ClockNow::Level(index),
+            None => ClockNow::Between(active),
+        })
+    }
+}
+
 /// One entry of `pp_dpm_pcie`, such as `1: 16.0GT/s, x4 619Mhz *`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PcieLevel {
@@ -162,6 +214,37 @@ pub fn parse_pcie_levels(text: &str) -> Vec<PcieLevel> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dpm_tracker_navi_layouts_are_stable() {
+        let mut t = DpmTracker::default();
+        let sleep = parse_dpm_levels("S: 0Mhz *\n1: 500Mhz \n2: 2975Mhz \n");
+        let low = parse_dpm_levels("0: 500Mhz *\n1: 2975Mhz \n");
+        let between = parse_dpm_levels("0: 500Mhz \n1: 1800Mhz *\n2: 2975Mhz \n");
+        let high = parse_dpm_levels("0: 500Mhz \n1: 2975Mhz *\n");
+
+        assert_eq!(t.update(&sleep), Some(ClockNow::Sleep));
+        assert_eq!(t.levels(), vec![500, 2975]);
+        assert_eq!(t.update(&low), Some(ClockNow::Level(0)));
+        assert_eq!(t.update(&between), Some(ClockNow::Between(1800)));
+        assert_eq!(t.update(&high), Some(ClockNow::Level(1)));
+        // The current clock never becomes a level.
+        assert_eq!(t.levels(), vec![500, 2975]);
+    }
+
+    #[test]
+    fn dpm_tracker_fixed_levels() {
+        // Polaris: 3 fixed memory levels, the middle one active at first.
+        let mut t = DpmTracker::default();
+        let middle = parse_dpm_levels("0: 300Mhz \n1: 1000Mhz *\n2: 2000Mhz \n");
+        let top = parse_dpm_levels("0: 300Mhz \n1: 1000Mhz \n2: 2000Mhz *\n");
+        assert_eq!(t.update(&middle), Some(ClockNow::Between(1000)));
+        assert_eq!(t.update(&top), Some(ClockNow::Level(2)));
+        assert_eq!(t.update(&middle), Some(ClockNow::Level(1)));
+        assert_eq!(t.levels(), vec![300, 1000, 2000]);
+
+        assert_eq!(t.update(&[]), None);
+    }
+
     use super::*;
     use crate::testing::PP_POWER_PROFILE_MODE;
 

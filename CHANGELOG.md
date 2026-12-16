@@ -1,5 +1,18 @@
 # [2026-12-16]
 
+## Steady clock levels in the Info tab
+
+The GPU row of "Clock levels" flickered between "0 MHz" and "500 MHz" at idle. The kernel's list
+of levels changes with the state of the card: while the graphics engine sleeps (GFXOFF), an RX
+6500 XT lists a sleep level `S: 0Mhz` before its real levels, and between its lowest and highest
+clock it lists the current clock as an extra level. The tab drew the list as read, so the row
+changed several times a second.
+
+The tab now keeps the real levels it has seen: never the sleep level, and a clock between two
+levels only once it has also been seen inactive, so cards with fixed levels (such as Polaris)
+still show all of theirs. A new column says what the clock does now: "asleep", or its current
+frequency.
+
 ## System tray icon
 
 The window now has an icon in the system tray (KDE, GNOME with the AppIndicator extension, which

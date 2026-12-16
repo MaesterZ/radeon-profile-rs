@@ -1,20 +1,37 @@
 //! The Info tab: card details, clock levels and connected displays.
 
 use eframe::egui;
-use radeon_profile_core::{Card, Connector, ConnectorStatus, DpmLevel, Info, Sysfs};
+use radeon_profile_core::{
+    Card, ClockNow, Connector, ConnectorStatus, DpmLevel, DpmTracker, Info, Sysfs,
+};
 
 pub struct InfoTab {
     sysfs: Sysfs,
     /// Read when the tab is first shown and on Refresh (looking up monitor names reads a
     /// large file, so not at every frame).
     connectors: Option<Vec<Connector>>,
+    /// The levels of each clock of [`CLOCKS`], kept between reads so the rows do not jump.
+    clocks: [DpmTracker; CLOCKS.len()],
 }
+
+/// Reads the levels of one clock.
+type ReadLevels = fn(&Card) -> Vec<DpmLevel>;
+
+/// The clocks of the "Clock levels" table.
+const CLOCKS: [(&str, ReadLevels); 5] = [
+    ("GPU", Card::dpm_sclk),
+    ("Memory", Card::dpm_mclk),
+    ("Fabric", Card::dpm_fclk),
+    ("SoC", Card::dpm_socclk),
+    ("Display", Card::dpm_dcefclk),
+];
 
 impl InfoTab {
     pub fn new(sysfs: Sysfs) -> Self {
         Self {
             sysfs,
             connectors: None,
+            clocks: Default::default(),
         }
     }
 
@@ -26,8 +43,8 @@ impl InfoTab {
 
             ui.add_space(12.0);
             ui.heading("Clock levels");
-            ui.weak("The active level is highlighted.");
-            clock_grid(ui, card);
+            ui.weak("The current level is highlighted.");
+            clock_grid(ui, card, &mut self.clocks);
 
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -91,37 +108,42 @@ fn card_grid(ui: &mut egui::Ui, card: &Card, info: &Info) {
         });
 }
 
-fn clock_grid(ui: &mut egui::Ui, card: &Card) {
-    let tables: [(&str, Vec<DpmLevel>); 5] = [
-        ("GPU", card.dpm_sclk()),
-        ("Memory", card.dpm_mclk()),
-        ("Fabric", card.dpm_fclk()),
-        ("SoC", card.dpm_socclk()),
-        ("Display", card.dpm_dcefclk()),
-    ];
+fn clock_grid(ui: &mut egui::Ui, card: &Card, trackers: &mut [DpmTracker; CLOCKS.len()]) {
     egui::Grid::new("clock levels")
-        .num_columns(2)
+        .num_columns(3)
         .striped(true)
         .spacing([16.0, 4.0])
         .show(ui, |ui| {
-            for (name, levels) in tables {
-                if levels.is_empty() {
+            for ((name, read), tracker) in CLOCKS.iter().zip(trackers.iter_mut()) {
+                let Some(now) = tracker.update(&read(card)) else {
                     continue;
-                }
-                ui.label(name);
+                };
+                ui.label(*name);
                 ui.horizontal(|ui| {
-                    for level in levels {
-                        let text = format!("{} MHz", level.mhz);
-                        if level.active {
+                    for (index, mhz) in tracker.levels().into_iter().enumerate() {
+                        let text = format!("{mhz} MHz");
+                        if now == ClockNow::Level(index) {
                             ui.strong(egui::RichText::new(text).underline());
                         } else {
                             ui.label(text);
                         }
                     }
                 });
+                ui.weak(now_text(now, &tracker.levels()));
                 ui.end_row();
             }
         });
+}
+
+/// The "now" column: asleep, at a level, or the clock between two levels.
+fn now_text(now: ClockNow, levels: &[u32]) -> String {
+    match now {
+        ClockNow::Sleep => "asleep".to_owned(),
+        ClockNow::Level(index) => levels
+            .get(index)
+            .map_or_else(String::new, |mhz| format!("now {mhz} MHz")),
+        ClockNow::Between(mhz) => format!("now {mhz} MHz"),
+    }
 }
 
 fn displays(ui: &mut egui::Ui, connectors: &[Connector]) {
