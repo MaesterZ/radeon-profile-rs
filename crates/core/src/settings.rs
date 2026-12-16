@@ -100,6 +100,9 @@ pub struct Settings {
     pub temperature_hysteresis_c: u32,
     /// Refresh interval in seconds (`updateInterval`).
     pub update_interval_s: f64,
+    /// How often the Info tab reads the clock levels, in seconds (`clockLevelsInterval`, a key
+    /// of the Rust version only: the C++ version ignores it).
+    pub clock_levels_interval_s: f64,
     /// Launch profiles, in the order of the list (`<execProfile>`).
     pub launch_profiles: Vec<LaunchProfile>,
     /// Launch programs with the environment of the GUI, plus the variables of the profile;
@@ -128,6 +131,7 @@ impl Default for Settings {
             fan_profile_name: DEFAULT_FAN_PROFILE.to_owned(),
             temperature_hysteresis_c: 0,
             update_interval_s: 1.0,
+            clock_levels_interval_s: 3.0,
             launch_profiles: Vec::new(),
             launch_with_system_env: true,
             launch_double_click_edits: false,
@@ -218,6 +222,10 @@ impl Settings {
                     },
                 ),
                 ("eventsTracking", bool_ini(self.events_tracking)),
+                (
+                    "clockLevelsInterval",
+                    &self.clock_levels_interval_s.to_string(),
+                ),
                 ("closeToTray", bool_ini(self.close_to_tray)),
                 ("minimizeToTray", bool_ini(self.minimize_to_tray)),
                 ("startMinimized", bool_ini(self.start_minimized)),
@@ -265,10 +273,15 @@ impl Settings {
                 None => {}
             }
         }
-        if let Some(value) = get("updateInterval") {
-            match value.parse::<f64>() {
-                Ok(s) if (0.1..=3600.0).contains(&s) => self.update_interval_s = s,
-                _ => log::warn!("ignoring updateInterval={value:?}"),
+        for (key, slot) in [
+            ("updateInterval", &mut self.update_interval_s),
+            ("clockLevelsInterval", &mut self.clock_levels_interval_s),
+        ] {
+            if let Some(value) = get(key) {
+                match value.parse::<f64>() {
+                    Ok(s) if (0.1..=3600.0).contains(&s) => *slot = s,
+                    _ => log::warn!("ignoring {key}={value:?}"),
+                }
             }
         }
     }
@@ -834,9 +847,15 @@ mod tests {
         assert!(ini.contains("closeToTray=false\n"), "{ini}");
         assert!(ini.contains("startMinimized=true\n"), "{ini}");
         assert!(ini.contains("zzz=1\n"), "{ini}");
+        assert!(ini.contains("clockLevelsInterval=3\n"), "{ini}");
         let loaded = Settings::load(&paths);
         assert!(!loaded.close_to_tray);
         assert!(loaded.start_minimized);
+
+        std::fs::write(&paths.settings, "[General]\nclockLevelsInterval=0.5\n").unwrap();
+        assert_eq!(Settings::load(&paths).clock_levels_interval_s, 0.5);
+        std::fs::write(&paths.settings, "[General]\nclockLevelsInterval=0\n").unwrap();
+        assert_eq!(Settings::load(&paths).clock_levels_interval_s, 3.0);
     }
 
     #[test]

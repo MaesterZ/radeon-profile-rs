@@ -31,8 +31,8 @@ pub use control::{Attribute, FanMode};
 pub use display::{Connector, ConnectorStatus, Monitor, Timing, parse_edid};
 pub use error::{Error, Result};
 pub use power::{
-    DpmLevel, PcieLevel, PowerLevel, PowerProfile, parse_dpm_levels, parse_pcie_levels,
-    parse_power_profiles,
+    ClockNow, DpmLevel, DpmTracker, PcieLevel, PowerLevel, PowerProfile, parse_dpm_levels,
+    parse_pcie_levels, parse_power_profiles,
 };
 pub use process::{Process, Processes, Procfs};
 pub use readings::{Info, Limits, PcieLink, Readings};

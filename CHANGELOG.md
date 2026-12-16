@@ -1,5 +1,34 @@
 # [2026-12-16]
 
+## What the power profiles do
+
+In the Power tab, hovering a power profile now explains it: BOOTUP_DEFAULT, 3D_FULL_SCREEN,
+WINDOW_3D (newer cards), POWER_SAVING, VIDEO, VR and COMPUTE. The profiles come from the power
+management firmware of the card (the SMU), through the kernel driver: they change how eagerly the
+firmware raises the clocks, not the highest clocks. CUSTOM stays greyed out, with the tooltip
+"Not available (no overclocking)": it needs tuning values written along with it, which this
+program does not do.
+
+## Steady clock levels in the Info tab
+
+The GPU row of "Clock levels" flickered between "0 MHz" and "500 MHz" at idle. The kernel's list
+of levels changes with the state of the card: while the graphics engine sleeps (GFXOFF), an RX
+6500 XT lists a sleep level `S: 0Mhz` before its real levels, and between its lowest and highest
+clock it lists the current clock as an extra level. The tab drew the list as read, so the row
+changed several times a second.
+
+The tab now keeps every level it has seen, so the row stays the same: `0 MHz  500 MHz  2975 MHz`
+on an RX 6500 XT, with the current one highlighted, `0 MHz` while the engine sleeps. The sleep
+level is listed by the kernel only while the card sleeps, so it appears the first time the card
+goes to sleep and then stays. A clock between two levels is not a level: it is shown in a new
+"now" column, which also says "asleep". Cards with fixed levels (such as Polaris) still show all
+of theirs: an active level between two others counts once it has also been seen inactive.
+
+The tab used to read the levels at every frame, which means on every mouse move. It now reads
+them every 3 seconds, set by the new `clockLevelsInterval` key of the settings file (in seconds;
+the C++ version ignores it). At idle the GPU still switches between sleep and its lowest level
+several times a second, so the highlight shows one sample per interval.
+
 ## System tray icon
 
 The window now has an icon in the system tray (KDE, GNOME with the AppIndicator extension, which
