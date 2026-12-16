@@ -112,6 +112,13 @@ pub struct Settings {
     pub events: Events,
     /// Whether events are checked (`eventsTracking`).
     pub events_tracking: bool,
+    /// Closing the window keeps the program running in the system tray (`closeToTray`).
+    pub close_to_tray: bool,
+    /// Minimizing the window hides it in the system tray (`minimizeToTray`). Kept for the C++
+    /// version; the Rust window does not do it.
+    pub minimize_to_tray: bool,
+    /// Start with the window hidden in the system tray (`startMinimized`).
+    pub start_minimized: bool,
 }
 
 impl Default for Settings {
@@ -126,6 +133,9 @@ impl Default for Settings {
             launch_double_click_edits: false,
             events: Events::new(),
             events_tracking: false,
+            close_to_tray: false,
+            minimize_to_tray: false,
+            start_minimized: false,
         }
     }
 }
@@ -208,6 +218,9 @@ impl Settings {
                     },
                 ),
                 ("eventsTracking", bool_ini(self.events_tracking)),
+                ("closeToTray", bool_ini(self.close_to_tray)),
+                ("minimizeToTray", bool_ini(self.minimize_to_tray)),
+                ("startMinimized", bool_ini(self.start_minimized)),
             ],
         );
         write_atomically(&to.settings, &ini)
@@ -239,6 +252,18 @@ impl Settings {
         }
         if let Some(value) = get("eventsTracking") {
             self.events_tracking = value == "true";
+        }
+        for (key, slot) in [
+            ("closeToTray", &mut self.close_to_tray),
+            ("minimizeToTray", &mut self.minimize_to_tray),
+            ("startMinimized", &mut self.start_minimized),
+        ] {
+            match get(key) {
+                Some("true") => *slot = true,
+                Some("false") => *slot = false,
+                Some(value) => log::warn!("ignoring {key}={value:?}"),
+                None => {}
+            }
         }
         if let Some(value) = get("updateInterval") {
             match value.parse::<f64>() {
@@ -785,6 +810,33 @@ mod tests {
             .filter(|name| name.ends_with(".new"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn tray_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ConfigPaths::in_dir(dir.path());
+        std::fs::write(
+            &paths.settings,
+            "[General]\ncloseToTray=true\nminimizeToTray=false\nstartMinimized=bogus\nzzz=1\n",
+        )
+        .unwrap();
+
+        let mut settings = Settings::load(&paths);
+        assert!(settings.close_to_tray);
+        assert!(!settings.minimize_to_tray);
+        assert!(!settings.start_minimized);
+
+        settings.close_to_tray = false;
+        settings.start_minimized = true;
+        settings.save(&paths, &paths).unwrap();
+        let ini = std::fs::read_to_string(&paths.settings).unwrap();
+        assert!(ini.contains("closeToTray=false\n"), "{ini}");
+        assert!(ini.contains("startMinimized=true\n"), "{ini}");
+        assert!(ini.contains("zzz=1\n"), "{ini}");
+        let loaded = Settings::load(&paths);
+        assert!(!loaded.close_to_tray);
+        assert!(loaded.start_minimized);
     }
 
     #[test]
