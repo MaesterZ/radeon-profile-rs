@@ -1,9 +1,9 @@
 //! Settings, kept in `~/.config/radeon-profile/settings.toml`.
 //!
 //! The format of the TOML file is described in [`toml_file`]. Missing or malformed values fall
-//! back to their defaults, with a warning in the log, so that a typo in a hand-edited file only
-//! loses that value. When the file cannot be parsed at all, it is kept as `settings.toml.bak`
-//! the next time the settings are saved.
+//! back to their defaults, so that a typo in a hand-edited file only loses that value. When the
+//! file cannot be read at all, it is kept as `settings.toml.bak` the next time the settings are
+//! saved. Either way, [`Settings::load`] reports it ([`LoadReport`]) so the user can be told.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -58,6 +58,21 @@ impl ConfigPaths {
     fn resolve(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> Option<Self> {
         let config = xdg_config_home.or_else(|| home.as_ref().map(|h| h.join(".config")))?;
         Some(Self::in_dir(&config.join(DIR)))
+    }
+}
+
+/// What went wrong while loading the settings.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LoadReport {
+    /// The file could not be read at all: the defaults are used.
+    pub error: Option<String>,
+    /// Values that were ignored, and keep their default.
+    pub ignored: Vec<String>,
+}
+
+impl LoadReport {
+    pub fn is_empty(&self) -> bool {
+        self.error.is_none() && self.ignored.is_empty()
     }
 }
 
@@ -116,18 +131,36 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Reads the TOML file. Never fails: what cannot be read keeps its default.
-    pub fn load(paths: &ConfigPaths) -> Self {
-        match read_file(&paths.file) {
-            Some(text) => {
-                log::debug!("reading settings from {}", paths.file.display());
-                toml_file::parse(&text).unwrap_or_else(|err| {
-                    log::warn!("{}: {err}", paths.file.display());
-                    Self::default()
-                })
+    /// Reads the TOML file. Never fails: what cannot be read keeps its default, and is
+    /// reported.
+    pub fn load(paths: &ConfigPaths) -> (Self, LoadReport) {
+        let text = match std::fs::read_to_string(&paths.file) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return (Self::default(), LoadReport::default());
             }
-            None => Self::default(),
+            Err(err) => return Self::unreadable(paths, err.to_string()),
+        };
+        log::debug!("reading settings from {}", paths.file.display());
+        match toml_file::parse(&text) {
+            Ok((settings, ignored)) => (
+                settings,
+                LoadReport {
+                    error: None,
+                    ignored,
+                },
+            ),
+            Err(err) => Self::unreadable(paths, err.to_string()),
         }
+    }
+
+    fn unreadable(paths: &ConfigPaths, error: String) -> (Self, LoadReport) {
+        log::warn!("{}: {error}", paths.file.display());
+        let report = LoadReport {
+            error: Some(error),
+            ignored: Vec::new(),
+        };
+        (Self::default(), report)
     }
 
     /// The selected fan profile, or `default` when the selected one does not exist.
@@ -202,7 +235,10 @@ mod tests {
     fn save_and_load() {
         let dir = tempfile::tempdir().unwrap();
         let paths = ConfigPaths::in_dir(&dir.path().join("a/b"));
-        assert_eq!(Settings::load(&paths), Settings::default());
+        assert_eq!(
+            Settings::load(&paths),
+            (Settings::default(), LoadReport::default())
+        );
 
         let mut settings = Settings::default();
         settings.fan_profiles.insert(
@@ -211,7 +247,7 @@ mod tests {
         );
         settings.temperature_hysteresis_c = 5;
         settings.save(&paths).unwrap();
-        assert_eq!(Settings::load(&paths), settings);
+        assert_eq!(Settings::load(&paths).0, settings);
 
         // No temporary file is left over.
         let names: Vec<_> = std::fs::read_dir(dir.path().join("a/b"))
@@ -226,8 +262,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ConfigPaths::in_dir(dir.path());
         std::fs::write(&paths.file, "fan = [broken").unwrap();
-        let settings = Settings::load(&paths);
+        let (settings, report) = Settings::load(&paths);
         assert_eq!(settings, Settings::default());
+        assert!(report.error.is_some() && report.ignored.is_empty());
 
         settings.save(&paths).unwrap();
         let backup = dir.path().join("settings.toml.bak");
@@ -235,6 +272,24 @@ mod tests {
         // A readable file is simply replaced.
         settings.save(&paths).unwrap();
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "fan = [broken");
+    }
+
+    #[test]
+    fn ignored_values_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ConfigPaths::in_dir(dir.path());
+        std::fs::write(&paths.file, "[fan]\nhysteresis_c = \"high\"\n").unwrap();
+        let (settings, report) = Settings::load(&paths);
+        assert_eq!(settings, Settings::default());
+        assert_eq!(report.error, None);
+        assert_eq!(report.ignored.len(), 1, "{report:?}");
+        assert!(!report.is_empty());
+
+        // A directory in place of the file cannot be read.
+        let paths = ConfigPaths {
+            file: dir.path().to_owned(),
+        };
+        assert!(Settings::load(&paths).1.error.is_some());
     }
 
     #[test]

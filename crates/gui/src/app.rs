@@ -9,6 +9,7 @@ use std::time::Duration;
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use radeon_profile_core::history::{Metric, Unit};
+use radeon_profile_core::settings::LoadReport;
 use radeon_profile_core::{Card, Info, Limits, PowerLevel, Readings, Sysfs};
 use radeon_profile_protocol::Request;
 
@@ -71,6 +72,8 @@ pub struct App {
     quit_requested: bool,
     /// The last error of a tray command, shown in the status bar.
     message: Option<String>,
+    /// Problems of the settings file, shown in a dialog until dismissed.
+    load_report: Option<LoadReport>,
 }
 
 /// What to do after a tray command, while the window is closed.
@@ -84,7 +87,7 @@ enum Next {
 /// Opens the window and runs until the program quits: closing the window either quits, or, with
 /// "close to tray", keeps the program running in the system tray until the window is opened
 /// again from there. Monitoring, the fan and the events keep running while the window is closed.
-pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
+pub fn run(card: Card, config: Config, load_report: LoadReport) -> anyhow::Result<()> {
     let interval = Duration::from_secs_f64(config.settings.update_interval_s);
     let clock_levels_interval = Duration::from_secs_f64(config.settings.clock_levels_interval_s);
     let (sender, commands) = mpsc::channel();
@@ -134,6 +137,7 @@ pub fn run(card: Card, config: Config) -> anyhow::Result<()> {
         hide_requested: false,
         quit_requested: false,
         message: None,
+        load_report: (!load_report.is_empty()).then_some(load_report),
     }));
 
     let mut show = !start_hidden;
@@ -367,6 +371,7 @@ impl eframe::App for App {
         while let Ok(command) = self.commands.try_recv() {
             self.handle_command(command, Some(ui.ctx()));
         }
+        self.settings_problems(ui.ctx());
         let fan_profile = &self.config.settings.fan_profile_name;
         if let Some(tray) = &self.tray {
             tray.update(|state| {
@@ -441,6 +446,61 @@ impl eframe::App for App {
         drop(guard);
         self.handle_close(ui.ctx());
         self.launch.quit_question(ui.ctx());
+    }
+}
+
+impl App {
+    /// Tells what went wrong while loading the settings, until dismissed.
+    fn settings_problems(&mut self, ctx: &egui::Context) {
+        let Some(report) = &self.load_report else {
+            return;
+        };
+        let file = self.config.paths.as_ref().map_or_else(
+            || "The settings file".to_owned(),
+            |paths| paths.file.display().to_string(),
+        );
+        let mut dismissed = false;
+        let modal = egui::Modal::new(egui::Id::unique("settings problems")).show(ctx, |ui| {
+            // Not `set_max_width`: with it, egui 0.38 does not draw the modal at all.
+            ui.set_width(560.0);
+            match &report.error {
+                Some(error) => {
+                    ui.heading("Settings could not be loaded");
+                    ui.label(format!("{file} could not be read:"));
+                    // Monospace, so that the marker of a TOML parse error lines up.
+                    ui.label(
+                        egui::RichText::new(error)
+                            .monospace()
+                            .color(ui.visuals().error_fg_color),
+                    );
+                    ui.label(
+                        "The default settings are used. The file is kept as settings.toml.bak \
+                         the next time a setting is saved.",
+                    );
+                }
+                None => {
+                    ui.heading("Some settings were ignored");
+                    ui.label(format!(
+                        "These values of {file} are not valid, so their defaults are used:"
+                    ));
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0)
+                        .show(ui, |ui| {
+                            for problem in &report.ignored {
+                                ui.label(format!("• {problem}"));
+                            }
+                        });
+                    ui.label("They are removed from the file the next time a setting is saved.");
+                }
+            }
+            ui.add_space(4.0);
+            if ui.button("OK").clicked() {
+                dismissed = true;
+            }
+        });
+        if dismissed || modal.should_close() {
+            self.load_report = None;
+        }
     }
 }
 

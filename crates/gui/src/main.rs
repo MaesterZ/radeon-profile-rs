@@ -86,16 +86,16 @@ fn main() -> Result<()> {
     };
 
     let paths = ConfigPaths::for_user();
-    let settings = match &paths {
+    let (settings, report) = match &paths {
         Some(paths) => Settings::load(paths),
         None => {
             log::warn!("HOME is not set, using the default settings");
-            Settings::default()
+            Default::default()
         }
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] => app::run(card, fan_tab::Config { settings, paths })?,
+        [] => app::run(card, fan_tab::Config { settings, paths }, report)?,
         ["status"] => print!("{}", format::status(&card)),
         ["displays"] => print!("{}", format::displays(&card, &card.connectors(&sysfs))),
         ["record", seconds] => record(

@@ -46,8 +46,10 @@
 //! ```
 //!
 //! Every key is optional. A value of the wrong type or out of range keeps its default, and an
-//! invalid fan profile, launch profile or event is skipped, each with a warning in the log.
+//! invalid fan profile, launch profile or event is skipped. Each is reported by [`parse`] (and
+//! logged) so that the user can be told.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
@@ -76,8 +78,8 @@ pub enum ParseError {
     NewerVersion(i64),
 }
 
-/// Reads a settings file.
-pub fn parse(text: &str) -> Result<Settings, ParseError> {
+/// Reads a settings file. Also returns what was ignored in it, one message per value.
+pub fn parse(text: &str) -> Result<(Settings, Vec<String>), ParseError> {
     let table: toml::Table = toml::from_str(text)?;
     if let Some(version) = table.get("version").and_then(toml::Value::as_integer)
         && version > i64::from(VERSION)
@@ -85,9 +87,10 @@ pub fn parse(text: &str) -> Result<Settings, ParseError> {
         return Err(ParseError::NewerVersion(version));
     }
 
+    let problems = Problems::default();
     let mut s = Settings::default();
 
-    let general = Section::new(&table, "general");
+    let general = Section::new(&table, "general", &problems);
     for (key, slot) in [
         ("update_interval_s", &mut s.update_interval_s),
         ("clock_levels_interval_s", &mut s.clock_levels_interval_s),
@@ -102,12 +105,12 @@ pub fn parse(text: &str) -> Result<Settings, ParseError> {
     }
     general.set(&mut s.events_tracking, "events_enabled");
 
-    let window = Section::new(&table, "window");
+    let window = Section::new(&table, "window", &problems);
     window.set(&mut s.close_to_tray, "close_to_tray");
     window.set(&mut s.minimize_to_tray, "minimize_to_tray");
     window.set(&mut s.start_minimized, "start_minimized");
 
-    let fan = Section::new(&table, "fan");
+    let fan = Section::new(&table, "fan", &problems);
     if let Some(name) = fan.get::<String>("profile").filter(|n| !n.is_empty()) {
         s.fan_profile_name = name;
     }
@@ -119,20 +122,21 @@ pub fn parse(text: &str) -> Result<Settings, ParseError> {
         }
     }
 
-    let profiles: BTreeMap<String, FanCurve> = entries::<Vec<[u32; 2]>>(&table, "fan_profiles")
-        .filter_map(|(name, points)| {
-            let points = points.iter().map(|&[t, p]| FanPoint::new(t, p)).collect();
-            FanCurve::new(points)
-                .inspect_err(|err| log::warn!("skipping fan profile {name:?}: {err}"))
-                .ok()
-                .map(|curve| (name, curve))
-        })
-        .collect();
+    let profiles: BTreeMap<String, FanCurve> =
+        entries::<Vec<[u32; 2]>>(&table, "fan_profiles", &problems)
+            .filter_map(|(name, points)| {
+                let points = points.iter().map(|&[t, p]| FanPoint::new(t, p)).collect();
+                FanCurve::new(points)
+                    .inspect_err(|err| problems.add(format!("fan profile {name:?} skipped: {err}")))
+                    .ok()
+                    .map(|curve| (name, curve))
+            })
+            .collect();
     if !profiles.is_empty() {
         s.fan_profiles = profiles;
     }
 
-    let launch = Section::new(&table, "launch");
+    let launch = Section::new(&table, "launch", &problems);
     launch.set(&mut s.launch_with_system_env, "with_system_env");
     launch.set(&mut s.launch_double_click_edits, "double_click_edits");
 
@@ -141,22 +145,24 @@ pub fn parse(text: &str) -> Result<Settings, ParseError> {
             Some(list) => {
                 s.launch_profiles = list
                     .iter()
-                    .filter_map(|value| deserialize::<LaunchProfileToml>(value, "launch profile"))
-                    .filter_map(LaunchProfileToml::into_profile)
+                    .filter_map(|value| {
+                        deserialize::<LaunchProfileToml>(value, "a launch profile", &problems)
+                    })
+                    .filter_map(|profile| profile.into_profile(&problems))
                     .collect();
             }
-            None => log::warn!("ignoring launch_profiles: not a list"),
+            None => problems.add("launch_profiles ignored: not a list".to_owned()),
         }
     }
 
-    s.events = entries::<EventToml>(&table, "events")
+    s.events = entries::<EventToml>(&table, "events", &problems)
         .map(|(name, event)| {
-            let event = event.into_event(&name);
+            let event = event.into_event(&name, &problems);
             (name, event)
         })
         .collect();
 
-    Ok(s)
+    Ok((s, problems.0.into_inner()))
 }
 
 /// Writes a settings file.
@@ -210,28 +216,44 @@ pub fn render(s: &Settings) -> String {
     }
 }
 
+/// What was ignored in the file.
+#[derive(Default)]
+struct Problems(RefCell<Vec<String>>);
+
+impl Problems {
+    fn add(&self, message: String) {
+        log::warn!("settings: {message}");
+        self.0.borrow_mut().push(message);
+    }
+}
+
 /// A table of the file, to read values one by one.
 struct Section<'a> {
     name: &'a str,
     table: Option<&'a toml::Table>,
+    problems: &'a Problems,
 }
 
 impl<'a> Section<'a> {
-    fn new(file: &'a toml::Table, name: &'a str) -> Self {
+    fn new(file: &'a toml::Table, name: &'a str, problems: &'a Problems) -> Self {
         let table = file.get(name).and_then(|value| {
             let table = value.as_table();
             if table.is_none() {
-                log::warn!("ignoring {name}: not a table");
+                problems.add(format!("[{name}] ignored: not a table"));
             }
             table
         });
-        Self { name, table }
+        Self {
+            name,
+            table,
+            problems,
+        }
     }
 
-    /// The value of `key`, `None` (with a warning) when it has the wrong type.
+    /// The value of `key`, `None` (reported) when it has the wrong type.
     fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         let value = self.table?.get(key)?;
-        deserialize(value, &format!("{}.{key}", self.name))
+        deserialize(value, &format!("{}.{key}", self.name), self.problems)
     }
 
     fn set<T: DeserializeOwned>(&self, slot: &mut T, key: &str) {
@@ -240,16 +262,25 @@ impl<'a> Section<'a> {
         }
     }
 
-    fn ignore(&self, key: &str, value: impl std::fmt::Debug) {
-        log::warn!("ignoring {}.{key} = {value:?}: out of range", self.name);
+    fn ignore(&self, key: &str, value: impl std::fmt::Display) {
+        self.problems.add(format!(
+            "{}.{key} = {value} ignored: out of range",
+            self.name
+        ));
     }
 }
 
-fn deserialize<T: DeserializeOwned>(value: &toml::Value, what: &str) -> Option<T> {
+fn deserialize<T: DeserializeOwned>(
+    value: &toml::Value,
+    what: &str,
+    problems: &Problems,
+) -> Option<T> {
     value
         .clone()
         .try_into()
-        .inspect_err(|err| log::warn!("ignoring {what}: {err}"))
+        .inspect_err(|err: &toml::de::Error| {
+            problems.add(format!("{what} ignored: {}", err.message()));
+        })
         .ok()
 }
 
@@ -257,14 +288,15 @@ fn deserialize<T: DeserializeOwned>(value: &toml::Value, what: &str) -> Option<T
 fn entries<'a, T: DeserializeOwned>(
     file: &'a toml::Table,
     name: &'a str,
+    problems: &'a Problems,
 ) -> impl Iterator<Item = (String, T)> + 'a {
-    let section = Section::new(file, name);
+    let section = Section::new(file, name, problems);
     section
         .table
         .into_iter()
         .flatten()
         .filter_map(move |(key, value)| {
-            let value = deserialize(value, &format!("{name}.{key:?}"))?;
+            let value = deserialize(value, &format!("{name}.{key:?}"), problems)?;
             Some((key.clone(), value))
         })
 }
@@ -338,13 +370,13 @@ impl LaunchProfileToml {
         }
     }
 
-    /// `None` (with a warning) without a name or a program.
-    fn into_profile(self) -> Option<LaunchProfile> {
+    /// `None` (reported) without a name or a program.
+    fn into_profile(self, problems: &Problems) -> Option<LaunchProfile> {
         if self.name.is_empty() || self.binary.is_empty() {
-            log::warn!(
-                "skipping launch profile {:?}: no name or program",
+            problems.add(format!(
+                "launch profile {:?} skipped: no name or program",
                 self.name
-            );
+            ));
             return None;
         }
         let name = &self.name;
@@ -354,7 +386,9 @@ impl LaunchProfileToml {
             .filter_map(|var| match var.split_once('=') {
                 Some((key, value)) if is_valid_env_name(key) => Some(EnvVar::new(key, value)),
                 _ => {
-                    log::warn!("launch profile {name:?}: ignoring variable {var:?}");
+                    problems.add(format!(
+                        "launch profile {name:?}: variable {var:?} ignored, not NAME=value"
+                    ));
                     None
                 }
             })
@@ -431,10 +465,12 @@ impl EventToml {
         }
     }
 
-    fn into_event(self, name: &str) -> Event {
+    fn into_event(self, name: &str, problems: &Problems) -> Event {
         let clamp = |what: &str, value: u32, max: u32| {
             if value > max {
-                log::warn!("event {name:?}: {what} {value} is above {max}");
+                problems.add(format!(
+                    "event {name:?}: {what} {value} is above {max}, {max} is used"
+                ));
             }
             value.min(max)
         };
@@ -450,7 +486,9 @@ impl EventToml {
             power_level: self.power_level.and_then(|level| {
                 level
                     .parse()
-                    .inspect_err(|_| log::warn!("event {name:?}: ignoring power level {level:?}"))
+                    .inspect_err(|_| {
+                        problems.add(format!("event {name:?}: unknown power level {level:?}"));
+                    })
                     .ok()
             }),
             fan: match self.fan {
@@ -529,7 +567,7 @@ mod tests {
     fn round_trip() {
         for settings in [Settings::default(), full()] {
             let text = render(&settings);
-            assert_eq!(parse(&text).unwrap(), settings, "{text}");
+            assert_eq!(parse(&text).unwrap(), (settings, Vec::new()), "{text}");
         }
     }
 
@@ -562,19 +600,19 @@ mod tests {
 
     #[test]
     fn empty_file_gives_defaults() {
-        assert_eq!(parse("").unwrap(), Settings::default());
+        assert_eq!(parse("").unwrap(), (Settings::default(), Vec::new()));
     }
 
     #[test]
     fn bad_values_are_skipped() {
-        let s = parse(
+        let (s, problems) = parse(
             r#"
+            window = 3
+
             [general]
             update_interval_s = 0.01
             clock_levels_interval_s = "fast"
             events_enabled = true
-
-            window = 3
 
             [fan]
             profile = "mine"
@@ -624,6 +662,22 @@ mod tests {
             (a.temperature_c, a.fan_percent, a.power_level),
             (MAX_TEMPERATURE_C, 100, None)
         );
+
+        // Each is reported.
+        assert_eq!(problems.len(), 15, "{problems:#?}");
+        for expected in [
+            "general.update_interval_s = 0.01 ignored: out of range",
+            "[window] ignored: not a table",
+            "fan.hysteresis_c = 50 ignored: out of range",
+            "launch profile \"ok\": variable \"not a var\" ignored, not NAME=value",
+            "launch profile \"no program\" skipped: no name or program",
+            "event \"a\": unknown power level \"turbo\"",
+        ] {
+            assert!(
+                problems.iter().any(|p| p == expected),
+                "{expected:?} in {problems:#?}"
+            );
+        }
     }
 
     #[test]
