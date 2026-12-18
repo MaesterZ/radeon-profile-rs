@@ -32,8 +32,10 @@ repository.
 * **Fewer external tools.** Data is read from `/sys` and `/proc` instead of calling `ls`,
   `lspci`, `sensors`, `modinfo`, `pidof` or `whoami`. `glxinfo` is still optional, for the
   OpenGL information tab.
-* **Existing settings are kept.** The configuration files of the C++ version
-  (`~/.config/radeon-profile/`) are read, so fan curves, plots and events carry over.
+* **Existing settings are kept.** Settings live in one TOML file,
+  `~/.config/radeon-profile/settings.toml`. The first time, they are imported from the
+  configuration files of the C++ version in the same directory, so fan curves, launch
+  profiles and events carry over. Those files are never modified.
 
 # Architecture
 
@@ -86,7 +88,7 @@ sudo install -m 644 dist/radeon-profile.desktop /usr/local/share/applications/
 sudo install -m 644 dist/radeon-profile.png /usr/local/share/icons/hicolor/512x512/apps/
 
 ./target/release/radeon-profile fan fixed 50      # until Ctrl-C
-./target/release/radeon-profile fan profiles      # saved by the C++ version
+./target/release/radeon-profile fan profiles      # saved fan profiles
 ./target/release/radeon-profile fan curve         # selected profile, until Ctrl-C
 ./target/release/radeon-profile power-level auto
 ./target/release/radeon-profile power-profile 1

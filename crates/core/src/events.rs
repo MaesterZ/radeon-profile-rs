@@ -78,8 +78,6 @@ pub struct Event {
     pub fan_percent: u32,
     /// Name of the fan profile of [`FanAction::Profile`].
     pub fan_profile: String,
-    /// Attributes of the settings file that this version does not know, kept as they are.
-    pub extra_attributes: Vec<(String, String)>,
 }
 
 impl Default for Event {
@@ -94,7 +92,6 @@ impl Default for Event {
             fan: FanAction::NoChange,
             fan_percent: 0,
             fan_profile: String::new(),
-            extra_attributes: Vec::new(),
         }
     }
 }

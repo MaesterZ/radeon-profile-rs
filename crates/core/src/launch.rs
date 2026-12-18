@@ -420,13 +420,9 @@ fn parse_known_variables(text: &str) -> Vec<KnownVariable> {
 
 #[cfg(feature = "settings")]
 pub(crate) mod xml {
-    //! `<ExecProfiles>` of `radeon-profile-auxstuff`.
+    //! `<ExecProfiles>` of `radeon-profile-auxstuff`, imported from the C++ version.
 
-    use std::fmt::Write as _;
-
-    use super::{LaunchProfile, format_env, parse_env};
-
-    const ELEMENT: &str = "ExecProfiles";
+    use super::{LaunchProfile, parse_env};
 
     /// Reads the `<execProfile>` elements. Profiles without a name or a program are skipped.
     pub(crate) fn parse(xml: &str) -> Result<Vec<LaunchProfile>, roxmltree::Error> {
@@ -452,110 +448,6 @@ pub(crate) mod xml {
             profiles.push(profile);
         }
         Ok(profiles)
-    }
-
-    /// The `<ExecProfiles>` element, as `QXmlStreamWriter` writes it.
-    fn element(profiles: &[LaunchProfile], indent: &str) -> String {
-        if profiles.is_empty() {
-            return format!("<{ELEMENT}/>");
-        }
-        let mut out = format!("<{ELEMENT}>\n");
-        for p in profiles {
-            let _ = writeln!(
-                out,
-                "{indent}    <execProfile name=\"{}\" binary=\"{}\" binaryParams=\"{}\" \
-                 envSettings=\"{}\" logFile=\"{}\" logFileDateAppend=\"{}\"/>",
-                escape(&p.name),
-                escape(&p.binary),
-                escape(&p.arguments),
-                escape(&format_env(&p.env)),
-                escape(&p.log_file),
-                u8::from(p.log_file_append_date),
-            );
-        }
-        let _ = write!(out, "{indent}</{ELEMENT}>");
-        out
-    }
-
-    /// Escapes an attribute value. Line breaks and tabs become character references, or a
-    /// reader would turn them into spaces.
-    fn escape(text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        for c in text.chars() {
-            match c {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                '"' => out.push_str("&quot;"),
-                '\n' => out.push_str("&#10;"),
-                '\r' => out.push_str("&#13;"),
-                '\t' => out.push_str("&#9;"),
-                c => out.push(c),
-            }
-        }
-        out
-    }
-
-    /// Replaces the `<ExecProfiles>` element of an auxstuff document, keeping the rest byte for
-    /// byte. When missing, it is added before `<FanProfiles>` (the order of the C++ version) or
-    /// at the end of the root element.
-    pub(crate) fn replace(xml: &str, profiles: &[LaunchProfile]) -> String {
-        let fresh = || {
-            format!(
-                "<?xml version=\"1.0\"?>\n<auxStuff>\n    {}\n</auxStuff>\n",
-                element(profiles, "    ")
-            )
-        };
-        let doc = match roxmltree::Document::parse(xml) {
-            Ok(doc) => doc,
-            Err(err) => {
-                if !xml.trim().is_empty() {
-                    log::warn!("replacing a malformed auxstuff file: {err}");
-                }
-                return fresh();
-            }
-        };
-        let root = doc.root_element();
-
-        if let Some(node) = root.children().find(|n| n.has_tag_name(ELEMENT)) {
-            let range = node.range();
-            return format!(
-                "{}{}{}",
-                &xml[..range.start],
-                element(profiles, indent_before(xml, range.start)),
-                &xml[range.end..]
-            );
-        }
-        if let Some(node) = root.children().find(|n| n.has_tag_name("FanProfiles")) {
-            let start = node.range().start;
-            let indent = indent_before(xml, start);
-            return format!(
-                "{}{}\n{indent}{}",
-                &xml[..start],
-                element(profiles, indent),
-                &xml[start..]
-            );
-        }
-        match xml[..root.range().end].rfind("</") {
-            Some(close) if root.has_children() => format!(
-                "{}    {}\n{}",
-                &xml[..close],
-                element(profiles, "    "),
-                &xml[close..]
-            ),
-            _ => fresh(),
-        }
-    }
-
-    /// The spaces before `pos` on its line.
-    fn indent_before(text: &str, pos: usize) -> &str {
-        let line_start = text[..pos].rfind('\n').map_or(0, |i| i + 1);
-        let before = &text[line_start..pos];
-        if before.chars().all(|c| c == ' ' || c == '\t') {
-            before
-        } else {
-            ""
-        }
     }
 
     #[cfg(test)]
@@ -606,50 +498,6 @@ pub(crate) mod xml {
                 [EnvVar::new("WINEPREFIX", "/home/u/my prefix")]
             );
             assert!(!profiles[1].log_file_append_date);
-        }
-
-        #[test]
-        fn replaced_in_place_and_round_trips() {
-            let profiles = vec![LaunchProfile {
-                name: "a<b>\"c\"".to_owned(),
-                binary: "/opt/x y/game".to_owned(),
-                arguments: "--a \"b c\"\t--d".to_owned(),
-                env: vec![
-                    EnvVar::new("A", "1"),
-                    EnvVar::new("B", "x \"y\" \\z"),
-                    EnvVar::new("C", ""),
-                ],
-                log_file: "log".to_owned(),
-                log_file_append_date: false,
-            }];
-            let out = replace(AUX_STUFF, &profiles);
-            let start = AUX_STUFF.find("<ExecProfiles>").unwrap();
-            let end = AUX_STUFF.find("</ExecProfiles>").unwrap() + "</ExecProfiles>".len();
-            assert!(out.starts_with(&AUX_STUFF[..start]));
-            assert!(out.ends_with(&AUX_STUFF[end..]));
-            assert!(out.contains("        <execProfile name=\"a&lt;b&gt;&quot;c&quot;\""));
-            assert_eq!(parse(&out).unwrap(), profiles);
-
-            // Added before the fan profiles when missing.
-            let without = format!("{}{}", &AUX_STUFF[..start], &AUX_STUFF[end..]);
-            let out = replace(&without, &profiles);
-            assert_eq!(parse(&out).unwrap(), profiles);
-            assert!(out.find("<ExecProfiles>") < out.find("<FanProfiles>"));
-
-            // Empty list, empty or malformed documents.
-            assert!(replace(AUX_STUFF, &[]).contains("    <ExecProfiles/>\n    <FanProfiles>"));
-            for doc in [
-                "",
-                "not xml",
-                "<auxStuff/>",
-                "<auxStuff>\n    <Plots/>\n</auxStuff>",
-            ] {
-                assert_eq!(
-                    parse(&replace(doc, &profiles)).unwrap(),
-                    profiles,
-                    "{doc:?}"
-                );
-            }
         }
     }
 }

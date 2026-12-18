@@ -1,3 +1,26 @@
+# [2026-12-18]
+
+## Settings saved in a TOML file
+
+Settings are now saved in `~/.config/radeon-profile/settings.toml` instead of the configuration
+files of the C++ version (`radeon-profile-settings`, Qt's INI format, and
+`radeon-profile-auxstuff`, XML). Until now the program edited those files in place, key by key
+and element by element, so that the C++ version could keep using them. The C++ version is now
+replaced, and one TOML file, grouped by topic (`[general]`, `[window]`, `[fan]`,
+`[fan_profiles]`, `[launch]`, `[[launch_profiles]]`, `[events.<name>]`), is easier to read and
+to edit by hand.
+
+Nothing is lost on the way: when `settings.toml` does not exist, the settings are imported once
+from the files of the C++ version (fan profiles, launch profiles, events and options), and the
+first save writes them to the TOML file. The files of the C++ version are never modified, so
+going back to it still works with the settings it had. Its plots and the options this version
+does not use are not carried over.
+
+A typo in a hand-edited file only loses that value, which keeps its default, with a warning in
+the log; an invalid fan profile, launch profile or event is skipped. A file that cannot be read
+at all (a syntax error, or a newer format) is renamed to `settings.toml.bak` before the next
+save instead of being overwritten.
+
 # [2026-12-16]
 
 ## What the power profiles do

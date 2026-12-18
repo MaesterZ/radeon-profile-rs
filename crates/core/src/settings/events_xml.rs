@@ -1,5 +1,5 @@
-//! The `<RPEvents>` element of `radeon-profile-auxstuff`, as `loadRpevent` and `saveRpevents`
-//! of the C++ version read and write it:
+//! The `<RPEvents>` element of `radeon-profile-auxstuff`, imported from the C++ version, which
+//! writes it in `saveRpevents` and reads it in `loadRpevent`:
 //!
 //! ```xml
 //! <RPEvents>
@@ -12,29 +12,10 @@
 //! `fanComboIndex` is the entry of the fan list of the C++ dialog: 0 no change, 1 automatic,
 //! 2 fixed speed, 3 and above a fan profile, named by `fanProfileNameChange`.
 
-use std::fmt::Write as _;
-
 use crate::events::{Event, Events, FanAction, MAX_TEMPERATURE_C, Trigger};
 
-use super::escape_xml;
-
-const KNOWN_ATTRIBUTES: [&str; 11] = [
-    "name",
-    "enabled",
-    "tiggerType",
-    "activationBinary",
-    "activationTemperature",
-    "powerProfileChange",
-    "powerLevelChange",
-    "fixedFanSpeedChange",
-    "fanProfileNameChange",
-    "fanComboIndex",
-    // Never written by the C++ version, but some versions may: avoid writing it twice.
-    "triggerType",
-];
-
-/// What the C++ dialog names the fixed speed entry, written as the profile name of fixed speed
-/// events, as the C++ version does: its dialog selects the entry by this text.
+/// What the C++ dialog names the fixed speed entry, stored as the profile name of fixed speed
+/// events.
 const FIXED_SPEED_ENTRY: &str = "Fixed speed";
 
 /// Reads the `<rpevent>` elements. As in the C++ version, an event listed twice keeps the last
@@ -107,66 +88,10 @@ pub(super) fn parse_events(xml: &str) -> Result<Events, roxmltree::Error> {
                 }
                 _ => text("fanProfileNameChange").to_owned(),
             },
-            extra_attributes: node
-                .attributes()
-                .filter(|a| a.namespace().is_none() && !KNOWN_ATTRIBUTES.contains(&a.name()))
-                .map(|a| (a.name().to_owned(), a.value().to_owned()))
-                .collect(),
         };
         events.insert(name.to_owned(), event);
     }
     Ok(events)
-}
-
-/// The `<RPEvents>` element, indented like `QXmlStreamWriter` does in the C++ version.
-pub(super) fn events_xml(events: &Events, indent: &str) -> String {
-    if events.is_empty() {
-        return "<RPEvents/>".to_owned();
-    }
-    let mut out = String::from("<RPEvents>\n");
-    for (name, event) in events {
-        let fan_combo_index = match event.fan {
-            FanAction::NoChange => 0,
-            FanAction::Auto => 1,
-            FanAction::Fixed => 2,
-            FanAction::Profile => 3,
-        };
-        let fan_profile = match event.fan {
-            FanAction::Fixed => FIXED_SPEED_ENTRY,
-            _ => &event.fan_profile,
-        };
-        let power_profile = event
-            .power_profile
-            .map(|index| index.to_string())
-            .unwrap_or_default();
-        let power_level = event.power_level.map(|l| l.as_str()).unwrap_or_default();
-
-        let mut attributes = vec![
-            ("name", escape_xml(name)),
-            ("enabled", u8::from(event.enabled).to_string()),
-            ("tiggerType", event.trigger.code().to_string()),
-            ("activationBinary", escape_xml(&event.binary)),
-            ("activationTemperature", event.temperature_c.to_string()),
-            ("powerProfileChange", power_profile),
-            ("powerLevelChange", power_level.to_owned()),
-            ("fixedFanSpeedChange", event.fan_percent.to_string()),
-            ("fanProfileNameChange", escape_xml(fan_profile)),
-            ("fanComboIndex", fan_combo_index.to_string()),
-        ];
-        let extra = event
-            .extra_attributes
-            .iter()
-            .map(|(key, value)| (key.as_str(), escape_xml(value)));
-        attributes.extend(extra);
-
-        let _ = write!(out, "{indent}    <rpevent");
-        for (key, value) in attributes {
-            let _ = write!(out, " {key}=\"{value}\"");
-        }
-        out.push_str("/>\n");
-    }
-    let _ = write!(out, "{indent}</RPEvents>");
-    out
 }
 
 #[cfg(test)]
@@ -208,7 +133,6 @@ mod tests {
                 fan: FanAction::Profile,
                 fan_percent: 0,
                 fan_profile: "loud".to_owned(),
-                extra_attributes: Vec::new(),
             }
         );
         let hot = &events["hot & loud"];
@@ -216,39 +140,12 @@ mod tests {
         assert_eq!((hot.trigger, hot.temperature_c), (Trigger::Temperature, 75));
         assert_eq!((hot.fan, hot.fan_percent), (FanAction::Fixed, 85));
         assert_eq!((hot.power_profile, hot.power_level), (None, None));
-        assert_eq!(
-            events["old"].extra_attributes,
-            [
-                ("ocProfile".to_owned(), "oc1".to_owned()),
-                ("ocEnabled".to_owned(), "1".to_owned())
-            ]
-        );
+        assert_eq!(events["old"].power_level, Some(PowerLevel::Low));
         let bad = &events["bad"];
         assert_eq!(
             (bad.temperature_c, bad.power_level, bad.fan_percent),
             (0, None, 100)
         );
         assert_eq!(bad.fan, FanAction::NoChange);
-    }
-
-    #[test]
-    fn round_trip() {
-        let events = parse_events(CPP_EVENTS).unwrap();
-        let xml = format!(
-            "<auxStuff>\n    {}\n</auxStuff>\n",
-            events_xml(&events, "    ")
-        );
-        assert_eq!(parse_events(&xml).unwrap(), events);
-        // Same layout as the C++ version, unknown attributes kept at the end.
-        assert!(xml.contains(
-            "\n        <rpevent name=\"hot &amp; loud\" enabled=\"0\" tiggerType=\"0\" \
-             activationBinary=\"\" activationTemperature=\"75\" powerProfileChange=\"\" \
-             powerLevelChange=\"\" fixedFanSpeedChange=\"85\" \
-             fanProfileNameChange=\"Fixed speed\" fanComboIndex=\"2\"/>\n"
-        ));
-        assert!(xml.contains("fanComboIndex=\"1\" ocProfile=\"oc1\" ocEnabled=\"1\"/>"));
-        assert!(xml.contains("fanProfileNameChange=\"loud\" fanComboIndex=\"3\"/>"));
-
-        assert_eq!(events_xml(&Events::new(), "    "), "<RPEvents/>");
     }
 }

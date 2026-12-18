@@ -11,24 +11,18 @@ use crate::model::{FanModeChoice, Model};
 /// Pixels within which a click picks a point of the curve.
 const PICK_RADIUS: f32 = 14.0;
 
-/// Where the settings are read from and saved to.
+/// The settings and where they are saved.
 pub struct Config {
     pub settings: Settings,
-    pub read_from: Option<ConfigPaths>,
-    pub write_to: Option<ConfigPaths>,
+    pub paths: Option<ConfigPaths>,
 }
 
 impl Config {
     pub fn save(&mut self) -> Result<(), String> {
-        let (Some(from), Some(to)) = (&self.read_from, &self.write_to) else {
+        let Some(paths) = &self.paths else {
             return Err("no configuration directory (HOME is not set)".to_owned());
         };
-        self.settings
-            .save(from, to)
-            .map_err(|err| err.to_string())?;
-        // From now on, the files just written are the ones to keep.
-        self.read_from = Some(to.clone());
-        Ok(())
+        self.settings.save(paths).map_err(|err| err.to_string())
     }
 
     /// A controller for the selected profile and hysteresis.
