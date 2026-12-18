@@ -17,7 +17,7 @@ use crate::power::PowerLevel;
 /// sorted by name).
 pub type Events = BTreeMap<String, Event>;
 
-/// What triggers an event (`tiggerType` in the settings, sic).
+/// What triggers an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Trigger {
     /// The temperature goes above [`Event::temperature_c`].
@@ -25,24 +25,6 @@ pub enum Trigger {
     Temperature,
     /// [`Event::binary`] runs.
     Binary,
-}
-
-impl Trigger {
-    /// The value in the settings.
-    pub fn code(self) -> u32 {
-        match self {
-            Self::Temperature => 0,
-            Self::Binary => 1,
-        }
-    }
-
-    pub fn from_code(code: u32) -> Option<Self> {
-        match code {
-            0 => Some(Self::Temperature),
-            1 => Some(Self::Binary),
-            _ => None,
-        }
-    }
 }
 
 /// What an event does to the fan.
@@ -60,8 +42,8 @@ pub enum FanAction {
 
 /// One event. Its name is the key of [`Events`].
 ///
-/// The fields follow the C++ `RPEvent`, so that values not used by the current trigger or fan
-/// action (the temperature of a binary event, for example) are kept when the settings are saved.
+/// Values not used by the current trigger or fan action (the temperature of a binary event, for
+/// example) are kept, and saved with the others.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub enabled: bool,
@@ -78,8 +60,6 @@ pub struct Event {
     pub fan_percent: u32,
     /// Name of the fan profile of [`FanAction::Profile`].
     pub fan_profile: String,
-    /// Attributes of the settings file that this version does not know, kept as they are.
-    pub extra_attributes: Vec<(String, String)>,
 }
 
 impl Default for Event {
@@ -94,7 +74,6 @@ impl Default for Event {
             fan: FanAction::NoChange,
             fan_percent: 0,
             fan_profile: String::new(),
-            extra_attributes: Vec::new(),
         }
     }
 }
@@ -382,13 +361,5 @@ mod tests {
             tracker.update(&events, &mut Fake::temp(65.0)),
             activate("warm")
         );
-    }
-
-    #[test]
-    fn trigger_codes() {
-        for trigger in [Trigger::Temperature, Trigger::Binary] {
-            assert_eq!(Trigger::from_code(trigger.code()), Some(trigger));
-        }
-        assert_eq!(Trigger::from_code(2), None);
     }
 }

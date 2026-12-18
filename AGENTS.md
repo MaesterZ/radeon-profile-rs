@@ -30,7 +30,8 @@ code first:
   * `dxorg.cpp`, `globalStuff.h`: sysfs and hwmon paths, power profiles, fan, power cap
   * `ioctl_amdgpu.cpp`, `ioctl_radeon.cpp`, `ioctlHandler.h`: DRM ioctls
   * `gpu.cpp`: card detection, display info, GLX info
-  * `settings.cpp`: configuration files (INI + XML), which must stay readable
+  * `settings.cpp`: options and their defaults. The Rust version does not read or write the
+    C++ configuration files (INI + XML): its settings are in its own TOML file
   * `tab_*.cpp`, `dialogs/`, `components/`: UI behaviour
 * Daemon: https://github.com/MaesterZ/radeon-profile-daemon (`rpdthread.cpp`)
 

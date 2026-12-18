@@ -47,7 +47,7 @@ Commands:
   power-cap WATTS        Set the power cap
 
 Fan profiles, the selected profile, the fan hysteresis and the refresh interval are read
-from the settings of the C++ version (~/.config/radeon-profile/).
+from ~/.config/radeon-profile/settings.toml.
 
 Reading works as a normal user. Changing settings goes through radeon-profile-daemon.
 When this program exits, the daemon gives fan control back to the firmware.
@@ -85,17 +85,17 @@ fn main() -> Result<()> {
             .context("no AMD GPU using the amdgpu driver was found")?,
     };
 
-    let settings = load_settings();
+    let paths = ConfigPaths::for_user();
+    let (settings, report) = match &paths {
+        Some(paths) => Settings::load(paths),
+        None => {
+            log::warn!("HOME is not set, using the default settings");
+            Default::default()
+        }
+    };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] => app::run(
-            card,
-            fan_tab::Config {
-                settings,
-                read_from: ConfigPaths::for_user(),
-                write_to: ConfigPaths::for_user_writing(),
-            },
-        )?,
+        [] => app::run(card, fan_tab::Config { settings, paths }, report)?,
         ["status"] => print!("{}", format::status(&card)),
         ["displays"] => print!("{}", format::displays(&card, &card.connectors(&sysfs))),
         ["record", seconds] => record(
@@ -137,19 +137,6 @@ fn main() -> Result<()> {
         _ => bail!("unknown command\n\n{USAGE}"),
     }
     Ok(())
-}
-
-fn load_settings() -> Settings {
-    match ConfigPaths::for_user() {
-        Some(paths) => {
-            log::debug!("reading settings from {}", paths.settings.display());
-            Settings::load(&paths)
-        }
-        None => {
-            log::warn!("HOME is not set, using the default settings");
-            Settings::default()
-        }
-    }
 }
 
 fn name(card: &Card) -> String {

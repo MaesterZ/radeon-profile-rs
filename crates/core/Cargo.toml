@@ -8,15 +8,16 @@ license.workspace = true
 [features]
 # Fake sysfs tree (`radeon_profile_core::testing`) for the tests of other crates.
 test-support = ["dep:tempfile"]
-# Reading the configuration files of the C++ version (`radeon_profile_core::settings`).
-# Off by default so the daemon does not depend on an XML parser.
-settings = ["dep:roxmltree"]
+# The settings file (`radeon_profile_core::settings`), in TOML. Off by default so the daemon
+# does not depend on a TOML parser.
+settings = ["dep:serde", "dep:toml"]
 
 [dependencies]
 log.workspace = true
 thiserror.workspace = true
-roxmltree = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

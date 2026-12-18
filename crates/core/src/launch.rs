@@ -1,10 +1,8 @@
 //! Launch profiles: a program to start with its arguments and a set of environment variables,
 //! such as `GALLIUM_HUD=fps` or `vblank_mode=0` (the "Exec" tab of the C++ version).
 //!
-//! The C++ version stores them in `radeon-profile-auxstuff` as `<execProfile>` elements whose
-//! attributes are plain strings: the arguments as one command line and the environment as
-//! `NAME=value` pairs separated by spaces. Both are kept as strings in that format, and parsed
-//! here, so the files stay readable by both versions.
+//! The arguments are kept as one command line, split when the program starts
+//! ([`split_arguments`]).
 //!
 //! While a profile runs, the GUI can log the GPU readings to a file, one line per refresh, in
 //! the format of the C++ version ([`log_header`], [`log_line`]).
@@ -14,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::readings::Readings;
 
-/// One launch profile, as stored by the C++ version.
+/// One launch profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchProfile {
     /// Shown in the list (`name`).
@@ -23,7 +21,7 @@ pub struct LaunchProfile {
     pub binary: String,
     /// Command line arguments, quoted like Qt does (`binaryParams`, see [`split_arguments`]).
     pub arguments: String,
-    /// Environment variables set for the program (`envSettings`).
+    /// Environment variables set for the program.
     pub env: Vec<EnvVar>,
     /// File the GPU readings are logged to while the program runs; empty for no log
     /// (`logFile`). A relative path is taken from the data directory ([`data_dir`]).
@@ -85,7 +83,7 @@ impl LaunchProfile {
         split_arguments(&self.arguments)
     }
 
-    /// The environment in the format of the `envSettings` attribute.
+    /// The environment as one line ([`format_env`]).
     pub fn env_settings(&self) -> String {
         format_env(&self.env)
     }
@@ -155,61 +153,8 @@ impl LaunchProfile {
     }
 }
 
-/// Reads the `envSettings` attribute: `NAME=value` pairs separated by whitespace. A value can
-/// be quoted (`NAME="a b"`), with `\"` and `\\` inside the quotes. Entries without `=` or with
-/// an invalid name are skipped with a warning.
-pub fn parse_env(text: &str) -> Vec<EnvVar> {
-    let mut vars = Vec::new();
-    for token in split_env_tokens(text) {
-        match token.split_once('=') {
-            Some((name, value)) if is_valid_env_name(name) => {
-                vars.push(EnvVar::new(name, value));
-            }
-            _ => log::warn!("ignoring environment entry {token:?}"),
-        }
-    }
-    vars
-}
-
-fn split_env_tokens(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut started = false;
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                in_quotes = !in_quotes;
-                started = true;
-            }
-            '\\' if in_quotes => match chars.next() {
-                Some(next @ ('"' | '\\')) => current.push(next),
-                Some(next) => {
-                    current.push('\\');
-                    current.push(next);
-                }
-                None => current.push('\\'),
-            },
-            c if c.is_whitespace() && !in_quotes => {
-                if started {
-                    tokens.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            c => {
-                current.push(c);
-                started = true;
-            }
-        }
-    }
-    if started {
-        tokens.push(current);
-    }
-    tokens
-}
-
-/// Writes the `envSettings` attribute. Values with whitespace or quotes are quoted.
+/// The environment as `NAME=value` pairs separated by spaces, for display. Values with
+/// whitespace or quotes are quoted.
 pub fn format_env(vars: &[EnvVar]) -> String {
     vars.iter()
         .map(|var| {
@@ -418,242 +363,6 @@ fn parse_known_variables(text: &str) -> Vec<KnownVariable> {
     vars
 }
 
-#[cfg(feature = "settings")]
-pub(crate) mod xml {
-    //! `<ExecProfiles>` of `radeon-profile-auxstuff`.
-
-    use std::fmt::Write as _;
-
-    use super::{LaunchProfile, format_env, parse_env};
-
-    const ELEMENT: &str = "ExecProfiles";
-
-    /// Reads the `<execProfile>` elements. Profiles without a name or a program are skipped.
-    pub(crate) fn parse(xml: &str) -> Result<Vec<LaunchProfile>, roxmltree::Error> {
-        let doc = roxmltree::Document::parse(xml)?;
-        let mut profiles = Vec::new();
-        for node in doc.descendants().filter(|n| n.has_tag_name("execProfile")) {
-            let attr = |name| node.attribute(name).unwrap_or_default().to_owned();
-            let profile = LaunchProfile {
-                name: attr("name"),
-                binary: attr("binary"),
-                arguments: attr("binaryParams"),
-                env: parse_env(&attr("envSettings")),
-                log_file: attr("logFile"),
-                log_file_append_date: attr("logFileDateAppend").trim() == "1",
-            };
-            if profile.name.is_empty() || profile.binary.is_empty() {
-                log::warn!(
-                    "skipping launch profile {:?}: no name or program",
-                    profile.name
-                );
-                continue;
-            }
-            profiles.push(profile);
-        }
-        Ok(profiles)
-    }
-
-    /// The `<ExecProfiles>` element, as `QXmlStreamWriter` writes it.
-    fn element(profiles: &[LaunchProfile], indent: &str) -> String {
-        if profiles.is_empty() {
-            return format!("<{ELEMENT}/>");
-        }
-        let mut out = format!("<{ELEMENT}>\n");
-        for p in profiles {
-            let _ = writeln!(
-                out,
-                "{indent}    <execProfile name=\"{}\" binary=\"{}\" binaryParams=\"{}\" \
-                 envSettings=\"{}\" logFile=\"{}\" logFileDateAppend=\"{}\"/>",
-                escape(&p.name),
-                escape(&p.binary),
-                escape(&p.arguments),
-                escape(&format_env(&p.env)),
-                escape(&p.log_file),
-                u8::from(p.log_file_append_date),
-            );
-        }
-        let _ = write!(out, "{indent}</{ELEMENT}>");
-        out
-    }
-
-    /// Escapes an attribute value. Line breaks and tabs become character references, or a
-    /// reader would turn them into spaces.
-    fn escape(text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        for c in text.chars() {
-            match c {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                '"' => out.push_str("&quot;"),
-                '\n' => out.push_str("&#10;"),
-                '\r' => out.push_str("&#13;"),
-                '\t' => out.push_str("&#9;"),
-                c => out.push(c),
-            }
-        }
-        out
-    }
-
-    /// Replaces the `<ExecProfiles>` element of an auxstuff document, keeping the rest byte for
-    /// byte. When missing, it is added before `<FanProfiles>` (the order of the C++ version) or
-    /// at the end of the root element.
-    pub(crate) fn replace(xml: &str, profiles: &[LaunchProfile]) -> String {
-        let fresh = || {
-            format!(
-                "<?xml version=\"1.0\"?>\n<auxStuff>\n    {}\n</auxStuff>\n",
-                element(profiles, "    ")
-            )
-        };
-        let doc = match roxmltree::Document::parse(xml) {
-            Ok(doc) => doc,
-            Err(err) => {
-                if !xml.trim().is_empty() {
-                    log::warn!("replacing a malformed auxstuff file: {err}");
-                }
-                return fresh();
-            }
-        };
-        let root = doc.root_element();
-
-        if let Some(node) = root.children().find(|n| n.has_tag_name(ELEMENT)) {
-            let range = node.range();
-            return format!(
-                "{}{}{}",
-                &xml[..range.start],
-                element(profiles, indent_before(xml, range.start)),
-                &xml[range.end..]
-            );
-        }
-        if let Some(node) = root.children().find(|n| n.has_tag_name("FanProfiles")) {
-            let start = node.range().start;
-            let indent = indent_before(xml, start);
-            return format!(
-                "{}{}\n{indent}{}",
-                &xml[..start],
-                element(profiles, indent),
-                &xml[start..]
-            );
-        }
-        match xml[..root.range().end].rfind("</") {
-            Some(close) if root.has_children() => format!(
-                "{}    {}\n{}",
-                &xml[..close],
-                element(profiles, "    "),
-                &xml[close..]
-            ),
-            _ => fresh(),
-        }
-    }
-
-    /// The spaces before `pos` on its line.
-    fn indent_before(text: &str, pos: usize) -> &str {
-        let line_start = text[..pos].rfind('\n').map_or(0, |i| i + 1);
-        let before = &text[line_start..pos];
-        if before.chars().all(|c| c == ' ' || c == '\t') {
-            before
-        } else {
-            ""
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use crate::launch::EnvVar;
-
-        const AUX_STUFF: &str = r#"<?xml version="1.0"?>
-<auxStuff>
-    <RPEvents/>
-    <ExecProfiles>
-        <execProfile name="glxgears &amp; hud" binary="/usr/bin/glxgears" binaryParams="-info -geometry 640x480" envSettings="GALLIUM_HUD=fps,cpu vblank_mode=0" logFile="/home/u/gears" logFileDateAppend="1"/>
-        <execProfile name="wine" binary="/usr/bin/wine" binaryParams="&quot;C:\Program Files\x.exe&quot;" envSettings="WINEPREFIX=&quot;/home/u/my prefix&quot; broken" logFile="" logFileDateAppend="0"/>
-        <execProfile name="" binary="/bin/true"/>
-    </ExecProfiles>
-    <FanProfiles>
-        <fanProfile name="default">
-            <step temperature="50" speed="10"/>
-        </fanProfile>
-    </FanProfiles>
-</auxStuff>
-"#;
-
-        #[test]
-        fn reads_profiles_of_the_cpp_version() {
-            let profiles = parse(AUX_STUFF).unwrap();
-            assert_eq!(profiles.len(), 2);
-            assert_eq!(
-                profiles[0],
-                LaunchProfile {
-                    name: "glxgears & hud".to_owned(),
-                    binary: "/usr/bin/glxgears".to_owned(),
-                    arguments: "-info -geometry 640x480".to_owned(),
-                    env: vec![
-                        EnvVar::new("GALLIUM_HUD", "fps,cpu"),
-                        EnvVar::new("vblank_mode", "0")
-                    ],
-                    log_file: "/home/u/gears".to_owned(),
-                    log_file_append_date: true,
-                }
-            );
-            assert_eq!(
-                profiles[1].argument_list(),
-                [r"C:\Program Files\x.exe".to_owned()]
-            );
-            assert_eq!(
-                profiles[1].env,
-                [EnvVar::new("WINEPREFIX", "/home/u/my prefix")]
-            );
-            assert!(!profiles[1].log_file_append_date);
-        }
-
-        #[test]
-        fn replaced_in_place_and_round_trips() {
-            let profiles = vec![LaunchProfile {
-                name: "a<b>\"c\"".to_owned(),
-                binary: "/opt/x y/game".to_owned(),
-                arguments: "--a \"b c\"\t--d".to_owned(),
-                env: vec![
-                    EnvVar::new("A", "1"),
-                    EnvVar::new("B", "x \"y\" \\z"),
-                    EnvVar::new("C", ""),
-                ],
-                log_file: "log".to_owned(),
-                log_file_append_date: false,
-            }];
-            let out = replace(AUX_STUFF, &profiles);
-            let start = AUX_STUFF.find("<ExecProfiles>").unwrap();
-            let end = AUX_STUFF.find("</ExecProfiles>").unwrap() + "</ExecProfiles>".len();
-            assert!(out.starts_with(&AUX_STUFF[..start]));
-            assert!(out.ends_with(&AUX_STUFF[end..]));
-            assert!(out.contains("        <execProfile name=\"a&lt;b&gt;&quot;c&quot;\""));
-            assert_eq!(parse(&out).unwrap(), profiles);
-
-            // Added before the fan profiles when missing.
-            let without = format!("{}{}", &AUX_STUFF[..start], &AUX_STUFF[end..]);
-            let out = replace(&without, &profiles);
-            assert_eq!(parse(&out).unwrap(), profiles);
-            assert!(out.find("<ExecProfiles>") < out.find("<FanProfiles>"));
-
-            // Empty list, empty or malformed documents.
-            assert!(replace(AUX_STUFF, &[]).contains("    <ExecProfiles/>\n    <FanProfiles>"));
-            for doc in [
-                "",
-                "not xml",
-                "<auxStuff/>",
-                "<auxStuff>\n    <Plots/>\n</auxStuff>",
-            ] {
-                assert_eq!(
-                    parse(&replace(doc, &profiles)).unwrap(),
-                    profiles,
-                    "{doc:?}"
-                );
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,24 +381,18 @@ mod tests {
     }
 
     #[test]
-    fn env_settings_round_trip() {
-        let vars = parse_env("A=1  GALLIUM_HUD=fps,cpu X=a=b Q=\"two words\" E= bad =x");
-        assert_eq!(
-            vars,
-            [
-                EnvVar::new("A", "1"),
-                EnvVar::new("GALLIUM_HUD", "fps,cpu"),
-                EnvVar::new("X", "a=b"),
-                EnvVar::new("Q", "two words"),
-                EnvVar::new("E", ""),
-            ]
-        );
+    fn env_formatting() {
+        let vars = [
+            EnvVar::new("A", "1"),
+            EnvVar::new("X", "a=b"),
+            EnvVar::new("Q", "two words"),
+            EnvVar::new("E", ""),
+            EnvVar::new("P", "C:\\dir \"x\""),
+        ];
         assert_eq!(
             format_env(&vars),
-            "A=1 GALLIUM_HUD=fps,cpu X=a=b Q=\"two words\" E="
+            r#"A=1 X=a=b Q="two words" E= P="C:\\dir \"x\"""#
         );
-        let tricky = vec![EnvVar::new("P", "C:\\dir \"x\""), EnvVar::new("T", "a\tb")];
-        assert_eq!(parse_env(&format_env(&tricky)), tricky);
     }
 
     #[test]
