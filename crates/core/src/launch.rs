@@ -1,10 +1,8 @@
 //! Launch profiles: a program to start with its arguments and a set of environment variables,
 //! such as `GALLIUM_HUD=fps` or `vblank_mode=0` (the "Exec" tab of the C++ version).
 //!
-//! The C++ version stores them in `radeon-profile-auxstuff` as `<execProfile>` elements whose
-//! attributes are plain strings: the arguments as one command line and the environment as
-//! `NAME=value` pairs separated by spaces. Both are kept as strings in that format, and parsed
-//! here, so the files stay readable by both versions.
+//! The arguments are kept as one command line, split when the program starts
+//! ([`split_arguments`]).
 //!
 //! While a profile runs, the GUI can log the GPU readings to a file, one line per refresh, in
 //! the format of the C++ version ([`log_header`], [`log_line`]).
@@ -14,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::readings::Readings;
 
-/// One launch profile, as stored by the C++ version.
+/// One launch profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchProfile {
     /// Shown in the list (`name`).
@@ -23,7 +21,7 @@ pub struct LaunchProfile {
     pub binary: String,
     /// Command line arguments, quoted like Qt does (`binaryParams`, see [`split_arguments`]).
     pub arguments: String,
-    /// Environment variables set for the program (`envSettings`).
+    /// Environment variables set for the program.
     pub env: Vec<EnvVar>,
     /// File the GPU readings are logged to while the program runs; empty for no log
     /// (`logFile`). A relative path is taken from the data directory ([`data_dir`]).
@@ -85,7 +83,7 @@ impl LaunchProfile {
         split_arguments(&self.arguments)
     }
 
-    /// The environment in the format of the `envSettings` attribute.
+    /// The environment as one line ([`format_env`]).
     pub fn env_settings(&self) -> String {
         format_env(&self.env)
     }
@@ -155,61 +153,8 @@ impl LaunchProfile {
     }
 }
 
-/// Reads the `envSettings` attribute: `NAME=value` pairs separated by whitespace. A value can
-/// be quoted (`NAME="a b"`), with `\"` and `\\` inside the quotes. Entries without `=` or with
-/// an invalid name are skipped with a warning.
-pub fn parse_env(text: &str) -> Vec<EnvVar> {
-    let mut vars = Vec::new();
-    for token in split_env_tokens(text) {
-        match token.split_once('=') {
-            Some((name, value)) if is_valid_env_name(name) => {
-                vars.push(EnvVar::new(name, value));
-            }
-            _ => log::warn!("ignoring environment entry {token:?}"),
-        }
-    }
-    vars
-}
-
-fn split_env_tokens(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut started = false;
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                in_quotes = !in_quotes;
-                started = true;
-            }
-            '\\' if in_quotes => match chars.next() {
-                Some(next @ ('"' | '\\')) => current.push(next),
-                Some(next) => {
-                    current.push('\\');
-                    current.push(next);
-                }
-                None => current.push('\\'),
-            },
-            c if c.is_whitespace() && !in_quotes => {
-                if started {
-                    tokens.push(std::mem::take(&mut current));
-                    started = false;
-                }
-            }
-            c => {
-                current.push(c);
-                started = true;
-            }
-        }
-    }
-    if started {
-        tokens.push(current);
-    }
-    tokens
-}
-
-/// Writes the `envSettings` attribute. Values with whitespace or quotes are quoted.
+/// The environment as `NAME=value` pairs separated by spaces, for display. Values with
+/// whitespace or quotes are quoted.
 pub fn format_env(vars: &[EnvVar]) -> String {
     vars.iter()
         .map(|var| {
@@ -418,90 +363,6 @@ fn parse_known_variables(text: &str) -> Vec<KnownVariable> {
     vars
 }
 
-#[cfg(feature = "settings")]
-pub(crate) mod xml {
-    //! `<ExecProfiles>` of `radeon-profile-auxstuff`, imported from the C++ version.
-
-    use super::{LaunchProfile, parse_env};
-
-    /// Reads the `<execProfile>` elements. Profiles without a name or a program are skipped.
-    pub(crate) fn parse(xml: &str) -> Result<Vec<LaunchProfile>, roxmltree::Error> {
-        let doc = roxmltree::Document::parse(xml)?;
-        let mut profiles = Vec::new();
-        for node in doc.descendants().filter(|n| n.has_tag_name("execProfile")) {
-            let attr = |name| node.attribute(name).unwrap_or_default().to_owned();
-            let profile = LaunchProfile {
-                name: attr("name"),
-                binary: attr("binary"),
-                arguments: attr("binaryParams"),
-                env: parse_env(&attr("envSettings")),
-                log_file: attr("logFile"),
-                log_file_append_date: attr("logFileDateAppend").trim() == "1",
-            };
-            if profile.name.is_empty() || profile.binary.is_empty() {
-                log::warn!(
-                    "skipping launch profile {:?}: no name or program",
-                    profile.name
-                );
-                continue;
-            }
-            profiles.push(profile);
-        }
-        Ok(profiles)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use crate::launch::EnvVar;
-
-        const AUX_STUFF: &str = r#"<?xml version="1.0"?>
-<auxStuff>
-    <RPEvents/>
-    <ExecProfiles>
-        <execProfile name="glxgears &amp; hud" binary="/usr/bin/glxgears" binaryParams="-info -geometry 640x480" envSettings="GALLIUM_HUD=fps,cpu vblank_mode=0" logFile="/home/u/gears" logFileDateAppend="1"/>
-        <execProfile name="wine" binary="/usr/bin/wine" binaryParams="&quot;C:\Program Files\x.exe&quot;" envSettings="WINEPREFIX=&quot;/home/u/my prefix&quot; broken" logFile="" logFileDateAppend="0"/>
-        <execProfile name="" binary="/bin/true"/>
-    </ExecProfiles>
-    <FanProfiles>
-        <fanProfile name="default">
-            <step temperature="50" speed="10"/>
-        </fanProfile>
-    </FanProfiles>
-</auxStuff>
-"#;
-
-        #[test]
-        fn reads_profiles_of_the_cpp_version() {
-            let profiles = parse(AUX_STUFF).unwrap();
-            assert_eq!(profiles.len(), 2);
-            assert_eq!(
-                profiles[0],
-                LaunchProfile {
-                    name: "glxgears & hud".to_owned(),
-                    binary: "/usr/bin/glxgears".to_owned(),
-                    arguments: "-info -geometry 640x480".to_owned(),
-                    env: vec![
-                        EnvVar::new("GALLIUM_HUD", "fps,cpu"),
-                        EnvVar::new("vblank_mode", "0")
-                    ],
-                    log_file: "/home/u/gears".to_owned(),
-                    log_file_append_date: true,
-                }
-            );
-            assert_eq!(
-                profiles[1].argument_list(),
-                [r"C:\Program Files\x.exe".to_owned()]
-            );
-            assert_eq!(
-                profiles[1].env,
-                [EnvVar::new("WINEPREFIX", "/home/u/my prefix")]
-            );
-            assert!(!profiles[1].log_file_append_date);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,24 +381,18 @@ mod tests {
     }
 
     #[test]
-    fn env_settings_round_trip() {
-        let vars = parse_env("A=1  GALLIUM_HUD=fps,cpu X=a=b Q=\"two words\" E= bad =x");
-        assert_eq!(
-            vars,
-            [
-                EnvVar::new("A", "1"),
-                EnvVar::new("GALLIUM_HUD", "fps,cpu"),
-                EnvVar::new("X", "a=b"),
-                EnvVar::new("Q", "two words"),
-                EnvVar::new("E", ""),
-            ]
-        );
+    fn env_formatting() {
+        let vars = [
+            EnvVar::new("A", "1"),
+            EnvVar::new("X", "a=b"),
+            EnvVar::new("Q", "two words"),
+            EnvVar::new("E", ""),
+            EnvVar::new("P", "C:\\dir \"x\""),
+        ];
         assert_eq!(
             format_env(&vars),
-            "A=1 GALLIUM_HUD=fps,cpu X=a=b Q=\"two words\" E="
+            r#"A=1 X=a=b Q="two words" E= P="C:\\dir \"x\"""#
         );
-        let tricky = vec![EnvVar::new("P", "C:\\dir \"x\""), EnvVar::new("T", "a\tb")];
-        assert_eq!(parse_env(&format_env(&tricky)), tricky);
     }
 
     #[test]

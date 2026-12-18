@@ -32,10 +32,9 @@ repository.
 * **Fewer external tools.** Data is read from `/sys` and `/proc` instead of calling `ls`,
   `lspci`, `sensors`, `modinfo`, `pidof` or `whoami`. `glxinfo` is still optional, for the
   OpenGL information tab.
-* **Existing settings are kept.** Settings live in one TOML file,
-  `~/.config/radeon-profile/settings.toml`. The first time, they are imported from the
-  configuration files of the C++ version in the same directory, so fan curves, launch
-  profiles and events carry over. Those files are never modified.
+* **One readable settings file.** Settings live in `~/.config/radeon-profile/settings.toml`
+  (TOML), easy to read and edit by hand. The configuration files of the C++ version are not
+  read: fan curves, launch profiles and events have to be set up again.
 
 # Architecture
 

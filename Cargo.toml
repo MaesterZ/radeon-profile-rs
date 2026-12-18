@@ -17,7 +17,6 @@ ksni = { version = "0.3", default-features = false, features = ["async-io", "blo
 env_logger = { version = "0.11", default-features = false }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 log = "0.4"
-roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 winit = { version = "0.30", default-features = false, features = ["x11"] }

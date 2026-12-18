@@ -47,7 +47,7 @@ Commands:
   power-cap WATTS        Set the power cap
 
 Fan profiles, the selected profile, the fan hysteresis and the refresh interval are read
-from the settings of the C++ version (~/.config/radeon-profile/).
+from ~/.config/radeon-profile/settings.toml.
 
 Reading works as a normal user. Changing settings goes through radeon-profile-daemon.
 When this program exits, the daemon gives fan control back to the firmware.

@@ -2,19 +2,15 @@
 
 ## Settings saved in a TOML file
 
-Settings are now saved in `~/.config/radeon-profile/settings.toml` instead of the configuration
-files of the C++ version (`radeon-profile-settings`, Qt's INI format, and
-`radeon-profile-auxstuff`, XML). Until now the program edited those files in place, key by key
-and element by element, so that the C++ version could keep using them. The C++ version is now
-replaced, and one TOML file, grouped by topic (`[general]`, `[window]`, `[fan]`,
-`[fan_profiles]`, `[launch]`, `[[launch_profiles]]`, `[events.<name>]`), is easier to read and
-to edit by hand.
+Settings are now kept in one file, `~/.config/radeon-profile/settings.toml`, grouped by topic
+(`[general]`, `[window]`, `[fan]`, `[fan_profiles]`, `[launch]`, `[[launch_profiles]]`,
+`[events.<name>]`), which is easy to read and to edit by hand.
 
-Nothing is lost on the way: when `settings.toml` does not exist, the settings are imported once
-from the files of the C++ version (fan profiles, launch profiles, events and options), and the
-first save writes them to the TOML file. The files of the C++ version are never modified, so
-going back to it still works with the settings it had. Its plots and the options this version
-does not use are not carried over.
+Until now the program read and edited the configuration files of the C++ version in place
+(`radeon-profile-settings`, Qt's INI format, and `radeon-profile-auxstuff`, XML), so that both
+versions could share them. The C++ version is now replaced, and those files are no longer read
+or written: fan profiles, launch profiles and events made with it have to be set up again. The
+files themselves are left untouched.
 
 A typo in a hand-edited file only loses that value, which keeps its default, with a warning in
 the log; an invalid fan profile, launch profile or event is skipped. A file that cannot be read
